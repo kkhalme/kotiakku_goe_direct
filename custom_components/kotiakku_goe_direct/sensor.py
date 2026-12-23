@@ -132,10 +132,13 @@ class RoleSensor(HubEntity, SensorEntity):
     def extra_state_attributes(self):
         d = self._decision()
         live = self.coordinator.goe.live.get(self.serial, {})
-        windows = None
+        windows = plan = None
         if d:
-            trips = self.snapshot.plans[self.serial].trip_windows
+            plan = self.snapshot.plans[self.serial]
+            trips = plan.trip_windows
             windows = [{**window_attrs(w), "trip": w in trips} for w in d.windows]
+        mem = self.coordinator.memory.of(self.serial)
+        car = self.snapshot and self.snapshot.cars.get(mem.parked_car)
         return {
             "command": d and wanted_state(d.command),
             "windows": windows,
@@ -148,7 +151,11 @@ class RoleSensor(HubEntity, SensorEntity):
             "car_limited": d and d.limited,
             "start_pending": d and d.start_pending,
             "priced_out": d and d.priced_out,
-            "keep_cut": self.coordinator.memory.of(self.serial).cut,
+            "keep_cut": mem.cut,
+            "parked_car": car and car.name,
+            "car_soc": mem.car_soc,
+            "max_price": plan and plan.max_price,
+            "wait_for_window": plan and plan.wait_for_window,
         }
 
 

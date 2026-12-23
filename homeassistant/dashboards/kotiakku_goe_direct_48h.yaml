@@ -40,6 +40,8 @@ views:
               (`sensor.kotiakku_goe_direct_available_surplus`)
               · windows {% set wins = state_attr('sensor.kotiakku_goe_direct_window', 'windows') or [] %}{% if wins %}{% for w in wins %}{{ w.start }} → {{ w.end }}{% if not loop.last %}; {% endif %}{% endfor %}{% else %}{{ states('sensor.kotiakku_goe_direct_window') }} → {{ state_attr('sensor.kotiakku_goe_direct_window', 'end') }}{% endif %}.
 
+              {% for serial in ['111111', '222222'] %}{% set role = 'sensor.kotiakku_goe_direct_role_' ~ serial %}{% set car = state_attr(role, 'parked_car') %}{{ '· ' if not loop.first }}charger {{ loop.index }}: **{{ car ~ ' ' ~ state_attr(role, 'car_soc') ~ ' %' if car else 'no tracked car' }}**, max price {{ state_attr(role, 'max_price') }} {% endfor %}
+
               Delete charger 2 cards/series if you only have one charger. Leftover
               chart sources: `sensor.solar_power`, `sensor.house_power`,
               `sensor.go_econtroller_ev_power_5_min_mean` (kW / kW / W).

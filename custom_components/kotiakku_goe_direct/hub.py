@@ -8,6 +8,7 @@ import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from homeassistant.components.device_tracker import ATTR_IN_ZONES
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED, UnitOfEnergy, UnitOfPower
 from homeassistant.core import CoreState, Event, HomeAssistant, State, callback
@@ -22,7 +23,12 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import EnergyConverter, PowerConverter
 
 from .const import (
+    CONF_CAR_PLUGS,
+    CONF_CAR_SOCS,
+    CONF_CAR_STEPS,
+    CONF_CAR_TRACKERS,
     CONF_CHARGER_SERIALS,
+    CONF_CHARGER_ZONES,
     CONF_CONTROLLER_ENTITY,
     CONF_HOUSE_ENTITY,
     CONF_PRICE_ENTITY,
@@ -34,11 +40,13 @@ from .const import (
     STORE_KEY,
 )
 from .core import planner
+from .core.cars import active_step, match_cars, soc_steps
 from .core.engine import decide, ev_for_window, note_draw, pair_base, reconciled_reading
 from .core.model import (
     IDLE_COMPLETE_W,
     KOTIAKKU_AVG_S,
     TAKE_MIN_W,
+    Car,
     Charger,
     Decision,
     HouseReading,
@@ -46,6 +54,7 @@ from .core.model import (
     Plan,
     Sample,
     Settings,
+    SocStep,
 )
 from .goe import GoeMqtt
 
@@ -69,6 +78,7 @@ class Snapshot:
     sample: Sample | None
     usable: bool
     history: dict
+    cars: dict[str, Car]
 
     @property
     def available_w(self) -> int | None:
@@ -83,6 +93,15 @@ def _number(state: State | None) -> float | None:
     except ValueError:
         return None
     return None if math.isnan(value) else value
+
+
+def _in_zones(state: State | None) -> tuple[str, ...]:
+    """Zones Home Assistant has the tracker in, smallest and closest first."""
+    return tuple((state and state.attributes.get(ATTR_IN_ZONES)) or ())
+
+
+def _plugged(state: State | None) -> bool | None:
+    return None if state is None else {"on": True, "off": False}.get(state.state)
 
 
 def _crossed(old: int | None, new: int | None, limit: int) -> bool:
@@ -101,6 +120,11 @@ class Hub(DataUpdateCoordinator[Snapshot]):
         )
         self.conf = dict(entry.data)
         self.serials = [s for key in CONF_CHARGER_SERIALS if (s := str(self.conf.get(key) or "").strip())]
+        self.zones = {
+            serial: zone
+            for key, zone_key in zip(CONF_CHARGER_SERIALS, CONF_CHARGER_ZONES)
+            if (serial := self.entity(key)) and (zone := self.entity(zone_key))
+        }
         self.settings = Settings()
         for slot, serial in enumerate(self.serials):
             self.settings.add_charger(serial, slot)
@@ -118,6 +142,7 @@ class Hub(DataUpdateCoordinator[Snapshot]):
         self._warned_units: set[str] = set()
         self._last_roles: dict[str, str] = {}
         self._last_windows = None
+        self._last_steps: dict[str, tuple[str | None, SocStep | None]] = {}
         self._last_usable: bool | None = None
         self.price_days: dict = {}
         self.epoch_seen: dict = {}
@@ -135,6 +160,8 @@ class Hub(DataUpdateCoordinator[Snapshot]):
             if serial in self.serials:
                 self.memory.of(serial).last_plugged = data.get("last_plugged")
                 self.memory.of(serial).cut = bool(data.get("cut"))
+                self.memory.of(serial).parked_car = data.get("parked_car")
+                self.memory.of(serial).car_soc = data.get("car_soc")
         self.price_days = stored.get("days") or {}
         self.epoch_seen = stored.get("seen") or {}
         self._unsubs += await self.goe.async_subscribe(self.hass)
@@ -142,6 +169,8 @@ class Hub(DataUpdateCoordinator[Snapshot]):
         sources = [e for key in SOURCE_ENTITIES if (e := self.entity(key))]
         self._unsubs.append(async_track_state_change_event(self.hass, kotiakku, self._on_kotiakku))
         self._unsubs.append(async_track_state_change_event(self.hass, sources, self._on_source))
+        cars = [e for key in (*CONF_CAR_SOCS, *CONF_CAR_TRACKERS, *CONF_CAR_PLUGS) if (e := self.entity(key))]
+        self._unsubs.append(async_track_state_change_event(self.hass, cars, self._on_car))
         if self.hass.state is not CoreState.running:
             self._unsubs.append(self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, self._on_source))
 
@@ -182,6 +211,26 @@ class Hub(DataUpdateCoordinator[Snapshot]):
         self.request()
 
     @callback
+    def _on_car(self, event: Event) -> None:
+        """A driving car moves every few seconds; only its value or its zones matter."""
+        old, new = event.data.get("old_state"), event.data.get("new_state")
+        if old is None or new is None or old.state != new.state or _in_zones(old) != _in_zones(new):
+            self.request()
+
+    @callback
+    def update_steps(self, conf: dict) -> bool:
+        """Take ``conf`` over without a reload when only SoC steps differ, so running holds survive."""
+
+        def rest(data: dict) -> dict:
+            return {key: value for key, value in data.items() if key not in CONF_CAR_STEPS}
+
+        if rest(conf) != rest(self.conf):
+            return False
+        self.conf = dict(conf)
+        self.request()
+        return True
+
+    @callback
     def _on_goe_status(self, serial: str, key: str, old: int | None, new: int | None) -> None:
         if key == "nrg":
             self._note_draw()
@@ -212,24 +261,28 @@ class Hub(DataUpdateCoordinator[Snapshot]):
         self.price_days, self.epoch_seen, seen_ts = planner.update_history(
             attrs, now, self.price_days, self.epoch_seen, today_kwh, periods
         )
-        plan = planner.plan(
-            attrs,
-            now,
-            self.settings,
-            lat=self.hass.config.latitude,
-            lon=self.hass.config.longitude,
-            today_kwh=today_kwh,
-            tomorrow_kwh=tomorrow_kwh,
-            history=self.price_days,
-            epoch_seen=seen_ts,
-            periods=periods,
-        )
-        plans = {serial: plan for serial in self.serials}
+        inputs = {
+            "lat": self.hass.config.latitude,
+            "lon": self.hass.config.longitude,
+            "today_kwh": today_kwh,
+            "tomorrow_kwh": tomorrow_kwh,
+            "history": self.price_days,
+            "epoch_seen": seen_ts,
+            "periods": periods,
+        }
+        plan = planner.plan(attrs, now, self.settings, **inputs)
         self._log_plan(plan)
+        chargers = [
+            Charger(serial, slot, car=self.goe.live[serial].get("car"), nrg_w=self.goe.live[serial].get("nrg"))
+            for slot, serial in enumerate(self.serials)
+        ]
+        cars = self._cars()
+        match_cars(chargers, cars, self.zones, self.memory)
+        plans = self._charger_plans(attrs, now, plan, cars, inputs)
         usable = self._usable(now)
         history = planner.history_view(self.price_days, now)
         if not self.ready:
-            return Snapshot(plan, plans, None, self.memory.sample, usable, history)
+            return Snapshot(plan, plans, None, self.memory.sample, usable, history, cars)
         sample = None
         if self._burst_until is not None and now >= self._burst_until:
             if usable:
@@ -238,10 +291,6 @@ class Hub(DataUpdateCoordinator[Snapshot]):
             self._burst_house = False
             self._burst_solar = False
         house = HouseReading(_number(self._state(CONF_SOC_ENTITY)), usable, sample)
-        chargers = [
-            Charger(serial, slot, car=self.goe.live[serial].get("car"), nrg_w=self.goe.live[serial].get("nrg"))
-            for slot, serial in enumerate(self.serials)
-        ]
         decision = decide(self.settings, chargers, house, plans, now, self.memory)
         self.settings.apply(decision.switches)
         self._log_roles(decision)
@@ -249,13 +298,46 @@ class Hub(DataUpdateCoordinator[Snapshot]):
             await self.goe.send(serial, charger_decision.command, now)
         self._store.async_delay_save(self._stored, 5)
         self._schedule_wakeup(now, decision.next_wakeup, self.goe.next_retry_at(), self._burst_until)
-        return Snapshot(plan, plans, decision, self.memory.sample, usable, history)
+        return Snapshot(plan, plans, decision, self.memory.sample, usable, history, cars)
+
+    def _cars(self) -> dict[str, Car]:
+        """Tracked cars by their SoC entity, which identifies a car across restarts."""
+        cars = {}
+        for soc, tracker, plug, steps in zip(CONF_CAR_SOCS, CONF_CAR_TRACKERS, CONF_CAR_PLUGS, CONF_CAR_STEPS):
+            if not self.entity(soc):
+                continue
+            state = self._state(tracker)
+            cars[self.entity(soc)] = Car(
+                name=self.entity(tracker) if state is None else state.name,
+                steps=soc_steps(self.conf.get(steps)),
+                soc=_number(self._state(soc)),
+                zones=_in_zones(state),
+                plugged=_plugged(self._state(plug)),
+            )
+        return cars
+
+    def _charger_plans(self, attrs, now: datetime, plan: Plan, cars: dict[str, Car], inputs: dict) -> dict[str, Plan]:
+        """Each charger's plan: the shared one, or the one for its car's SoC step."""
+        plans, planned = {}, {}
+        for serial in self.serials:
+            mem = self.memory.of(serial)
+            step = active_step(cars, mem)
+            if (mem.parked_car, step) != self._last_steps.get(serial, (None, None)):
+                _LOGGER.info("%s car %s at %s %%: step %s", serial, mem.parked_car, mem.car_soc, step)
+                self._last_steps[serial] = (mem.parked_car, step)
+            if step is None:
+                plans[serial] = plan
+                continue
+            if step not in planned:
+                planned[step] = planner.step_plan(attrs, now, self.settings, step, **inputs)
+            plans[serial] = planned[step]
+        return plans
 
     def _stored(self) -> dict:
+        kept = ("last_plugged", "cut", "parked_car", "car_soc")
         return {
             "chargers": {
-                serial: {"last_plugged": self.memory.of(serial).last_plugged, "cut": self.memory.of(serial).cut}
-                for serial in self.serials
+                serial: {name: getattr(self.memory.of(serial), name) for name in kept} for serial in self.serials
             },
             "days": self.price_days,
             "seen": self.epoch_seen,

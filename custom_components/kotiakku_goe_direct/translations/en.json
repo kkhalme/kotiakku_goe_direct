@@ -17,11 +17,38 @@
           "charger_3_serial": "Charger 3 serial (optional)",
           "charger_4_serial": "Charger 4 serial (optional)"
         }
+      },
+      "cars": {
+        "title": "Cars",
+        "description": "Optional. A car follows its SoC steps on a charger while it is in that charger's zone and its cable is connected. Any other car follows the shared price ceiling.",
+        "data": {
+          "charger_1_zone": "Charger 1 zone",
+          "charger_2_zone": "Charger 2 zone",
+          "charger_3_zone": "Charger 3 zone",
+          "charger_4_zone": "Charger 4 zone",
+          "car_1_soc_entity": "Car 1 state of charge",
+          "car_1_tracker_entity": "Car 1 location",
+          "car_1_plug_entity": "Car 1 cable connected",
+          "car_1_soc_steps": "Car 1 SoC steps",
+          "car_2_soc_entity": "Car 2 state of charge",
+          "car_2_tracker_entity": "Car 2 location",
+          "car_2_plug_entity": "Car 2 cable connected",
+          "car_2_soc_steps": "Car 2 SoC steps"
+        },
+        "data_description": {
+          "car_1_soc_steps": "From each SoC up to the next step, grid charging may cost at most the max price. A price such as -1 leaves only solar surplus.",
+          "car_2_soc_steps": "From each SoC up to the next step, grid charging may cost at most the max price. A price such as -1 leaves only solar surplus."
+        }
       }
     },
     "error": {
       "invalid_serial": "Serials are 4–12 letters or digits, as in go-eCharger/<serial>.",
-      "duplicate_serial": "Each charger serial must be unique."
+      "duplicate_serial": "Each charger serial must be unique.",
+      "incomplete_car": "A car needs its state of charge, location and cable sensors.",
+      "no_zone": "Pick a zone for at least one charger.",
+      "duplicate_zone": "Each charger needs its own zone.",
+      "duplicate_step": "Each step needs its own SoC.",
+      "duplicate_car": "Both cars use the same state of charge sensor."
     },
     "abort": {
       "already_configured": "Kotiakku go-e Direct is already configured"
@@ -45,11 +72,55 @@
           "charger_3_serial": "Charger 3 serial (optional)",
           "charger_4_serial": "Charger 4 serial (optional)"
         }
+      },
+      "cars": {
+        "title": "Cars",
+        "description": "Optional. A car follows its SoC steps on a charger while it is in that charger's zone and its cable is connected. Any other car follows the shared price ceiling.",
+        "data": {
+          "charger_1_zone": "Charger 1 zone",
+          "charger_2_zone": "Charger 2 zone",
+          "charger_3_zone": "Charger 3 zone",
+          "charger_4_zone": "Charger 4 zone",
+          "car_1_soc_entity": "Car 1 state of charge",
+          "car_1_tracker_entity": "Car 1 location",
+          "car_1_plug_entity": "Car 1 cable connected",
+          "car_1_soc_steps": "Car 1 SoC steps",
+          "car_2_soc_entity": "Car 2 state of charge",
+          "car_2_tracker_entity": "Car 2 location",
+          "car_2_plug_entity": "Car 2 cable connected",
+          "car_2_soc_steps": "Car 2 SoC steps"
+        },
+        "data_description": {
+          "car_1_soc_steps": "From each SoC up to the next step, grid charging may cost at most the max price. A price such as -1 leaves only solar surplus.",
+          "car_2_soc_steps": "From each SoC up to the next step, grid charging may cost at most the max price. A price such as -1 leaves only solar surplus."
+        }
       }
     },
     "error": {
       "invalid_serial": "Serials are 4–12 letters or digits, as in go-eCharger/<serial>.",
-      "duplicate_serial": "Each charger serial must be unique."
+      "duplicate_serial": "Each charger serial must be unique.",
+      "incomplete_car": "A car needs its state of charge, location and cable sensors.",
+      "no_zone": "Pick a zone for at least one charger.",
+      "duplicate_zone": "Each charger needs its own zone.",
+      "duplicate_step": "Each step needs its own SoC.",
+      "duplicate_car": "Both cars use the same state of charge sensor."
+    }
+  },
+  "selector": {
+    "soc_steps": {
+      "fields": {
+        "soc": {
+          "name": "From SoC"
+        },
+        "max_price": {
+          "name": "Max price",
+          "description": "Highest spot price to charge from the grid at."
+        },
+        "wait_for_window": {
+          "name": "Wait for window",
+          "description": "On: charge in the cheapest hours under the max price. Off: charge whenever the price is at or under it."
+        }
+      }
     }
   }
 }

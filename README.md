@@ -8,7 +8,7 @@ Home Assistant integration for one to four go-e Gemini chargers behind an Elisa 
 
 ## Install
 
-Requirements: Home Assistant 2025.1 or newer, the MQTT integration able to publish to `go-eCharger/<serial>/<key>/set`, chargers with MQTT writes allowed (`mcr=false`), load balancing on (`loe=true`), group fuse 50 A.
+Requirements: Home Assistant 2026.10 or newer, the MQTT integration able to publish to `go-eCharger/<serial>/<key>/set`, chargers with MQTT writes allowed (`mcr=false`), load balancing on (`loe=true`), group fuse 50 A.
 
 - **HACS:** ⋮ → Custom repositories → `https://github.com/kkhalme/kotiakku_goe_direct` (Integration) → download **Kotiakku go-e Direct** → restart.
 - **Manual:** copy `custom_components/kotiakku_goe_direct` to `<config>/custom_components/` → restart.
@@ -18,13 +18,19 @@ Then **Settings → Devices & services → Add integration → Kotiakku go-e Dir
 
 ## Configuration
 
-One form (also under **Configure**):
+Two pages (also under **Configure**). The first:
 
 - **Spot-price sensor** with `raw_today` / `raw_tomorrow` (HACS Nordpool).
 - **Kotiakku SoC, solar power, house power** (house includes the EV).
 - **go-e Controller Car-power mean**, used as the EV term only when no charger `nrg` trace exists. Never written to.
 - **Solar forecast today / tomorrow** (optional). The daily state is kWh for Enough solar. Solcast `detailedForecast` supplies half-hour power in kW for the off-sun mask. Without that series, the day's kWh is spread by sun elevation.
 - **Charger serials 1–4**: the MQTT path `go-eCharger/<serial>`, not an entity id. Charger 1 is required.
+
+The second, **Cars**, is optional and used only for *Car SoC steps* below:
+
+- **Charger zones**: the Home Assistant zone of each charger's parking spot.
+- Per car (up to two): **state of charge** sensor, **location** `device_tracker`, **cable connected** `binary_sensor`, and its **SoC steps**. With TeslaMate MQTT those are `battery_level`, a tracker on `location`, and `plugged_in`.
+- Saving only step changes applies them at once. Any other change reloads the integration.
 
 Power units come from each sensor's `unit_of_measurement` (W or kW). A sensor without a unit is read as W and logged once.
 
@@ -40,9 +46,9 @@ Per charger (`<serial>`):
 - `number.kotiakku_goe_direct_priority_<serial>`: leftover order, 1 is highest; ties go to the earlier charger slot.
 - `switch.kotiakku_goe_direct_until_unplug_<serial>`: Force On Until Unplug, 22 kW until that car unplugs.
 - `switch.kotiakku_goe_direct_after_charge_complete_keep_enable_<serial>` (default on) and `switch.kotiakku_goe_direct_after_charge_complete_keep_<serial>`: see *Keep* below.
-- `sensor.kotiakku_goe_direct_role_<serial>`: `full`, `keep`, `surplus` or `off`, with the command, car, nrg, share, hold deadlines and `priced_out` as attributes. `windows` lists the running and upcoming windows this charger's policy will charge at 22 kW under current conditions (`start`, `end`, `avg`, and `trip` for a DailyTrip trip window). SolarAndGrid has the windows, and DailyTrip also has its trip windows. SolarPriority has the windows only while solar is not enough, so the list empties or refills when Enough solar flips. Force on and Force off have none. Force On Until Unplug does not change the list.
+- `sensor.kotiakku_goe_direct_role_<serial>`: `full`, `keep`, `surplus` or `off`, with the command, car, nrg, share, hold deadlines, `priced_out`, `parked_car`, `car_soc`, `max_price` and `wait_for_window` as attributes. `windows` lists the running and upcoming windows this charger's policy will charge at 22 kW under current conditions (`start`, `end`, `avg`, and `trip` for a DailyTrip trip window). SolarAndGrid has the windows, and DailyTrip also has its trip windows. SolarPriority has the windows only while solar is not enough, so the list empties or refills when Enough solar flips. Force on and Force off have none. Force On Until Unplug does not change the list. A car's SoC step changes the list, see *Car SoC steps*.
 
-Shared:
+Shared (windows and priced-out spans here follow the shared price knobs, not a car's SoC step):
 
 - `sensor.kotiakku_goe_direct_window`: first planned window start; `windows`, `trip_windows` (DailyTrip only), `blocked`, `reason`, `tomorrow_ok`, `source_entity` attributes. `binary_sensor.kotiakku_goe_direct_window_active` is on inside a window.
 - `binary_sensor.kotiakku_goe_direct_solar_enough`: SolarPriority skips 22 kW; attributes `gating_day`, `gating_kwh`, `today_kwh`, `tomorrow_kwh`, `usable_end`.
@@ -73,13 +79,31 @@ Each charger has one role, first match wins:
 - The search is a two-day price epoch: today + tomorrow once `tomorrow_valid` is set, otherwise yesterday + today from the stored cache. Midnight therefore does not drop a window that crosses midnight. When a new epoch arrives, a window that was already running is kept until it ends; one that had not started is dropped. `sensor.kotiakku_goe_direct_spot_price_history` exposes that cache (yesterday's average as the state).
 - **Enough solar**: the gating day is today until tomorrow's prices are in and today's last period at or above *Off-Sun PV Power Below* has ended (any production when the limit is 0); then tomorrow. Enough means that day's forecast kWh is at least *enough solar*.
 
+### Car SoC steps
+
+Each car has its own list of steps. A step applies from its SoC up to the next step and has:
+
+- **From SoC** (%).
+- **Max price**: stands in for *electricity price ceiling* in this charger's windows, their growth and its trip window. A price that never occurs, such as -1, leaves only surplus.
+- **Wait for window** (default on): on charges in the cheapest windows under the max price. Off charges at 22 kW in every slot at or under it, whatever the windows, *Enough solar* and the off-sun mask say. A slot without a price does not start it.
+
+For example 0 % → 0.30, 30 % → 0.20, 80 % → -1.
+
+- **Which car**: a car is matched when the charger has a car plugged in, the tracked car is in that charger's zone (`in_zones` of its tracker) and its own cable is connected. It stays matched until the charger or the car reports unplugged, so location drift, a sensor gap or a restart does not change it. Two plugged-in cars in one zone match nothing.
+- **Guests**: a car that is not matched follows the shared knobs, also when a tracked car stands unplugged in the same zone. The same goes for a car below its first step or without a known SoC.
+- **Raised step** (max price above *electricity price ceiling*): follows DailyTrip rules under any of the three surplus policies. A dearer window before the next deadline is used instead of waiting for a cheaper day, and *Enough solar* does not skip it.
+- **Step changes**: a rising SoC moves to the next step at once and stops a window that is too dear for it. The SoC counts as fallen only after 2 percentage points.
+- **Leftover order**: highest max price first, then the priority number. An unplugged charger never goes first because of its price.
+- **Surplus price ceiling**: the higher of the shared one and the step's max price, so a car that may buy at 0.30 is not refused leftover at 0.28.
+- Force on, Force off, Force On Until Unplug and keep do not follow steps. Two cars at 22 kW share the group fuse as go-e balances it.
+
 ### Leftover surplus
 
 - Kotiakku solar, house, and SoC are 5-minute trailing averages. Surplus is the solar average minus the household base. Base is the house average minus the charger draw averaged over those same 5 minutes; the window ends at the house sensor's `last_reported`. Keep chargers' `nrg` is then subtracted.
 - That draw is the stepwise mean of go-e `nrg`. Each `nrg` update is stored (about 10 minutes, plus the last older point) and does not move `amp`. One charger's update keeps the others' last known watts. The Controller mean is used only when no `nrg` has been seen. A trace that does not reach the start of the window leaves the last base in place.
 - A closed pair (`house >= ev`) sets base to `house − ev`. The meter omits the car only when that draw was steady across the window (max and min within `max(1000, ev/5)`) and house is still below `ev − max(1000, ev/5)`; then base is the house average. Any other gap keeps the last base, and a new solar average still moves surplus by the same amount. SoC does not recompute surplus. Solar and house edges within about 15 s are one publication. Kotiakku data older than 20 minutes (`last_reported`) or unusable counts as unusable.
 - A charger starts when data is usable, its share is at least the start leftover (2000 W), and SoC is at least 92 % (or another charger is already on surplus). It keeps running at 1380 W (6 A) or more.
-- Chargers are served in priority order. Each gets everything still unallocated, then reserves what it was just offered, so the next charger only gets what the higher one cannot use. During a 1-to-3 phase hold it reserves what it will take after the switch. A charger that stays clearly below an offer that has been unchanged for 90 s is car-limited and reserves only its `nrg`. A charger that was turned on but is not taking (`nrg` < 100 W) reserves its offer for 120 s, then yields. Idle Complete (car Complete, `nrg` < 400 W) is skipped unless keep was cut.
+- Chargers are served in priority order, after any car SoC step (see above). Each gets everything still unallocated, then reserves what it was just offered, so the next charger only gets what the higher one cannot use. During a 1-to-3 phase hold it reserves what it will take after the switch. A charger that stays clearly below an offer that has been unchanged for 90 s is car-limited and reserves only its `nrg`. A charger that was turned on but is not taking (`nrg` < 100 W) reserves its offer for 120 s, then yields. Idle Complete (car Complete, `nrg` < 400 W) is skipped unless keep was cut.
 - While a higher-priority charger is on, a lower one that is not already taking starts only when two Kotiakku reports in a row leave it at least the start leftover. One report where the lagging house value misses a fresh EV ramp cannot start it.
 - **Low hold**: a running charger whose share drops below 1380 W, SoC below 90 %, or unusable data keeps 6 A on its current phase for the hold minutes and then stops. Only a share at the start leftover cancels the hold.
 - **Phase**: 3-phase stays while the share holds 6 A on three phases; 1-phase stays until 3-phase would deliver more watts (1-phase amp capped at max 1-phase amp). A first start uses the preferred start phase when both fit. Any phase change waits the hold minutes in both directions (CCS cannot switch phases in-session), while `amp` keeps tracking the share. A charger coming from 22 kW or keep is not a first start.
@@ -114,6 +138,9 @@ Each charger has one role, first match wins:
 | DailyTrip, tonight 0.10, tomorrow night 0.04 (charge after 17 h, before 7 h) | Window tomorrow night, plus a trip window tonight at 22 kW |
 | DailyTrip, tonight 0.22, tomorrow night 0.04, price ceiling 0.20 | Window tomorrow night only; no trip window |
 | DailyTrip, cheap window 14:00–16:00 (charge after 17 h) | That window, plus a trip window between 17:00 and 07:00 |
+| SolarAndGrid, tonight 0.24, tomorrow night 0.15, car at 10 % with a step 0 % → 0.30 | 22 kW tonight until its next step |
+| Same night, guest car plugged in beside that car | Window tomorrow night only |
+| Car at 85 % with a step 80 % → -1, spot 0.02 | No 22 kW; surplus may run |
 | Car Complete, `nrg` 0 | Not offered leftover; keep after 60 s |
 | Surplus running, next slot's spot 0.30 (ceiling 0.25) | `frc=1` at the slot edge, no 6 A hold; back on at the first slot at or under 0.25 |
 
@@ -124,7 +151,7 @@ pip install -r requirements_test.txt
 pytest
 ```
 
-The core (`core/planner.py`, `core/engine.py`) has no Home Assistant imports, so the tests, including 48 h Finnish year-round simulations, run without Home Assistant.
+The core (`core/planner.py`, `core/engine.py`, `core/cars.py`) has no Home Assistant imports, so the tests, including 48 h Finnish year-round simulations, run without Home Assistant.
 
 ## Graphs
 
