@@ -8,12 +8,12 @@ that already ended stays the plan, so 15-minute ticks cannot slide it.
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import NamedTuple
 
-from .model import Plan, Settings, Window
+from .model import Plan, Settings, SocStep, Window
 
 GAP_S = 60
 EPS_S = 30
@@ -601,20 +601,27 @@ def choose_windows(slots: list[Slot], now: datetime, knobs: WindowKnobs, tomorro
     return windows, "planned"
 
 
-def priced_out_spans(slots: list[Slot], ceiling: float) -> list[Slot]:
-    """(start, end, avg) runs of touching slots priced above ``ceiling``.
-
-    A missing slot splits a run, so an unknown price never stops surplus.
-    """
+def _price_runs(slots: list[Slot], wanted: Callable[[float], bool]) -> list[Slot]:
+    """(start, end, avg) runs of touching slots with a ``wanted`` price. A missing slot splits a run."""
     runs: list[list[Slot]] = []
     for slot in sorted(slots):
-        if slot[2] <= ceiling + PRICE_EPS:
+        if not wanted(slot[2]):
             continue
         if runs and slot[0] - runs[-1][-1][1] <= GAP_S:
             runs[-1].append(slot)
         else:
             runs.append([slot])
     return [(run[0][0], run[-1][1], weighted_avg(run)) for run in runs]
+
+
+def priced_out_spans(slots: list[Slot], ceiling: float) -> list[Slot]:
+    """Runs priced above ``ceiling``. An unknown price never stops surplus."""
+    return _price_runs(slots, lambda price: price > ceiling + PRICE_EPS)
+
+
+def affordable_spans(slots: list[Slot], ceiling: float) -> list[Slot]:
+    """Runs priced at or under ``ceiling``. An unknown price never starts charging."""
+    return _price_runs(slots, lambda price: price <= ceiling + PRICE_EPS)
 
 
 def plan(
@@ -692,4 +699,23 @@ def plan(
         carried=len(carried),
         surplus_priced_out=[Window(dt(s), dt(e), avg) for s, e, avg in priced_out],
         trip_windows=[Window(dt(s), dt(e), avg) for s, e, avg in trips],
+        affordable=[Window(dt(s), dt(e), avg) for s, e, avg in affordable_spans(slots, knobs.ceiling)],
+        max_price=knobs.ceiling,
     )
+
+
+def step_plan(attrs: Mapping | None, now: datetime, settings: Settings, step: SocStep, **inputs) -> Plan:
+    """The plan for a car in ``step``: its max price stands in for the electricity price ceiling.
+
+    Surplus is never priced out below what the car may pay for grid power.
+    """
+    ceiling = float(settings.electricity_price_ceiling)
+    stepped = replace(
+        settings,
+        electricity_price_ceiling=step.max_price,
+        surplus_charging_price_ceiling=max(settings.surplus_charging_price_ceiling, step.max_price),
+    )
+    result = plan(attrs, now, stepped, **inputs)
+    result.raised = step.max_price > ceiling
+    result.wait_for_window = step.wait_for_window
+    return result

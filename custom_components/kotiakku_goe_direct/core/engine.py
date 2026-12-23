@@ -168,10 +168,16 @@ def charger_windows(settings: Settings, serial: str, plan: Plan, now: datetime) 
     """Windows the policy will still run at full power under the current plan, in time order.
 
     Force On Until Unplug does not change them. Force on is full all the time and
-    has none; SolarPriority has none while solar is enough.
+    has none; SolarPriority has none while solar is enough. A raised SoC step
+    follows DailyTrip, because a dearer window tonight is the point of it. A step
+    that does not wait for a window charges in every affordable slot.
     """
     policy = settings.policy[serial]
-    if policy == POLICY_DAILY_TRIP:
+    if policy not in SURPLUS_POLICIES:
+        return []
+    if not plan.wait_for_window:
+        spans = plan.affordable
+    elif policy == POLICY_DAILY_TRIP or plan.raised:
         spans = plan.windows + plan.trip_windows
     elif policy == POLICY_SOLAR_AND_GRID or (policy == POLICY_SOLAR_PRIORITY and not plan.enough):
         spans = plan.windows
@@ -484,6 +490,21 @@ def _remember(chargers: list[Charger], decisions: dict[str, ChargerDecision], me
         mem.keep_was_on = keep[charger.serial]
 
 
+def _priority_order(settings: Settings, chargers: list[Charger], plans: dict[str, Plan]) -> list[Charger]:
+    """Highest max price first, then the priority knob, then the slot.
+
+    Whoever may pay the most needs the energy most. Without SoC steps every max price
+    is the same knob. An unplugged charger never outranks a car through its price.
+    """
+    lowest = min((plan.max_price for plan in plans.values()), default=0.0)
+
+    def key(charger: Charger) -> tuple[float, float, int]:
+        price = lowest if charger.plugged is False else plans[charger.serial].max_price
+        return -price, settings.priority[charger.serial], charger.slot
+
+    return sorted(chargers, key=key)
+
+
 def decide(
     settings: Settings,
     chargers: list[Charger],
@@ -501,7 +522,7 @@ def decide(
     def roles() -> dict[str, str]:
         return {c.serial: role(settings, c.serial, plans[c.serial], now, until[c.serial], keep[c.serial]) for c in chargers}
 
-    order = sorted(chargers, key=lambda c: (settings.priority[c.serial], c.slot))
+    order = _priority_order(settings, chargers, plans)
     session = any(memory.of(charger.serial).surplus_on for charger in chargers)
     before_probe = roles()
     for rank, charger in enumerate(order):
