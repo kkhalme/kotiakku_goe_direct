@@ -408,7 +408,7 @@ def _allocate(
     budget: int,
     *,
     can_open: bool,
-    priced_out: bool,
+    priced_out: dict[str, bool],
 ) -> dict[str, ChargerDecision]:
     """Decisions in priority order. Each surplus charger reserves what it was offered from ``budget``."""
     sample_at = memory.sample.at if memory.sample else None
@@ -430,7 +430,7 @@ def _allocate(
             mem,
             remaining,
             now,
-            priced_out=priced_out,
+            priced_out=priced_out[charger.serial],
             can_open=can_open,
             higher_on=higher_on,
             sample_at=sample_at,
@@ -457,7 +457,7 @@ def _allocate(
             reserve_w=reserve,
             limited=limited,
             start_pending=pending,
-            priced_out=priced_out,
+            priced_out=priced_out[charger.serial],
             windows=planned[charger.serial],
         )
         if remaining > 0:
@@ -488,17 +488,18 @@ def decide(
     settings: Settings,
     chargers: list[Charger],
     house: HouseReading,
-    plan: Plan,
+    plans: dict[str, Plan],
     now: datetime,
     memory: Memory,
 ) -> Decision:
+    """One cycle for all chargers. ``plans`` holds each charger's own plan by serial."""
     switches: dict[str, dict[str, bool]] = {}
     until = {charger.serial: settings.until_unplug[charger.serial] for charger in chargers}
     keep = {charger.serial: settings.keep[charger.serial] for charger in chargers}
     _track_plugs(chargers, memory, until, keep, switches)
 
     def roles() -> dict[str, str]:
-        return {c.serial: role(settings, c.serial, plan, now, until[c.serial], keep[c.serial]) for c in chargers}
+        return {c.serial: role(settings, c.serial, plans[c.serial], now, until[c.serial], keep[c.serial]) for c in chargers}
 
     order = sorted(chargers, key=lambda c: (settings.priority[c.serial], c.slot))
     session = any(memory.of(charger.serial).surplus_on for charger in chargers)
@@ -507,7 +508,7 @@ def decide(
         victim = session and any(o.taking and before_probe[o.serial] == ROLE_SURPLUS for o in order[:rank])
         _probe_keep(settings, charger, memory.of(charger.serial), now, keep, switches, victim)
     after_probe = roles()
-    planned = {c.serial: charger_windows(settings, c.serial, plan, now) for c in chargers}
+    planned = {c.serial: charger_windows(settings, c.serial, plans[c.serial], now) for c in chargers}
 
     if house.sample is not None:
         memory.sample = _take_sample(house, chargers, after_probe, now)
@@ -525,13 +526,15 @@ def decide(
         now,
         budget,
         can_open=usable and session_or_soc,
-        priced_out=plan.priced_out_at(now) is not None,
+        priced_out={c.serial: plans[c.serial].priced_out_at(now) is not None for c in chargers},
     )
     _remember(chargers, decisions, memory, keep)
-    return Decision(decisions, switches, budget, _next_wakeup(memory, chargers, plan, now, settings.hold_s))
+    return Decision(decisions, switches, budget, _next_wakeup(memory, chargers, plans, now, settings.hold_s))
 
 
-def _next_wakeup(memory: Memory, chargers: list[Charger], plan: Plan, now: datetime, hold_s: float) -> datetime:
+def _next_wakeup(
+    memory: Memory, chargers: list[Charger], plans: dict[str, Plan], now: datetime, hold_s: float
+) -> datetime:
     hold = timedelta(seconds=hold_s)
     times = [day_start(now, 1) + timedelta(seconds=MIDNIGHT_WAKE_S)]
     for charger in chargers:
@@ -541,5 +544,6 @@ def _next_wakeup(memory: Memory, chargers: list[Charger], plan: Plan, now: datet
             times.append(mem.idle_since + timedelta(seconds=KEEP_PROBE_S))
         if mem.on_since is not None:
             times.append(mem.on_since + timedelta(seconds=START_GRACE_S))
-    times += [t for t in (plan.next_boundary(now), plan.usable_end) if t is not None]
+        plan = plans[charger.serial]
+        times += [t for t in (plan.next_boundary(now), plan.usable_end) if t is not None]
     return min(t for t in times if t > now)

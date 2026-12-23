@@ -46,6 +46,7 @@ class Sim:
         self.memory = Memory()
         self.now = T0
         self.plan = make_plan()
+        self.plans = {}
         self.soc = 96.0
         self.usable = True
         self.decision = None
@@ -62,7 +63,8 @@ class Sim:
         self.now += timedelta(seconds=dt)
         sample = None if leftover is None else (leftover + house_w, house_w, controller)
         house = HouseReading(self.soc, self.usable, sample)
-        self.decision = decide(self.settings, list(self.chargers.values()), house, self.plan, self.now, self.memory)
+        plans = {serial: self.plans.get(serial, self.plan) for serial in self.chargers}
+        self.decision = decide(self.settings, list(self.chargers.values()), house, plans, self.now, self.memory)
         self.settings.apply(self.decision.switches)
         return self
 
@@ -577,3 +579,21 @@ def test_priority_ties_break_by_slot():
 def test_next_wakeup_defaults_to_after_midnight():
     sim = Sim().step(0)
     assert sim.decision.next_wakeup == datetime(2026, 6, 2, 0, 0, 30, tzinfo=HEL)
+
+
+def test_each_charger_follows_its_own_plan():
+    sim = Sim("A", "B", policy=POLICY_SOLAR_AND_GRID)
+    window = Window(T0 - timedelta(hours=1), T0 + timedelta(hours=1), 0.02)
+    sim.plans["B"] = make_plan([window])
+    sim.step(0)
+    assert (sim.role("A"), sim.role("B")) == ("surplus", ROLE_FULL)
+    assert sim.decision.chargers["A"].windows == [] and sim.decision.chargers["B"].windows == [window]
+    assert sim.decision.next_wakeup == window.end
+
+
+def test_surplus_price_ceiling_is_per_charger():
+    sim = Sim("A", "B")
+    sim.plans["A"] = Plan(surplus_priced_out=[Window(T0 - timedelta(hours=1), T0 + timedelta(hours=1), 0.3)])
+    sim.step(6000)
+    assert sim.cmd("A") == "off" and sim.decision.chargers["A"].priced_out
+    assert sim.cmd("B") != "off" and not sim.decision.chargers["B"].priced_out

@@ -130,7 +130,7 @@ def simulate(name, policy=POLICY_SOLAR_PRIORITY, b_policy=POLICY_FORCE_OFF, n_ch
         ev_w = sum(c.nrg_w for c in chargers)
         solar, base = pv_w(now, cloud), house_base_w(now, outdoor_c)
         house = HouseReading(soc, True, (solar, base + ev_w, ev_w))
-        decision = decide(settings, chargers, house, plan, now, memory)
+        decision = decide(settings, chargers, house, {c.serial: plan for c in chargers}, now, memory)
         for c in chargers:
             command = decision.chargers[c.serial].command
             phases = 3 if command.psm == 2 else 1

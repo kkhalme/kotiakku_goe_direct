@@ -61,7 +61,10 @@ FORECAST_ENTITIES = (CONF_SOLAR_TODAY_ENTITY, CONF_SOLAR_TOMORROW_ENTITY)
 
 @dataclass
 class Snapshot:
+    """``plan`` follows the shared price knobs; ``plans`` is each charger's own."""
+
     plan: Plan
+    plans: dict[str, Plan]
     decision: Decision | None
     sample: Sample | None
     usable: bool
@@ -221,11 +224,12 @@ class Hub(DataUpdateCoordinator[Snapshot]):
             epoch_seen=seen_ts,
             periods=periods,
         )
+        plans = {serial: plan for serial in self.serials}
         self._log_plan(plan)
         usable = self._usable(now)
         history = planner.history_view(self.price_days, now)
         if not self.ready:
-            return Snapshot(plan, None, self.memory.sample, usable, history)
+            return Snapshot(plan, plans, None, self.memory.sample, usable, history)
         sample = None
         if self._burst_until is not None and now >= self._burst_until:
             if usable:
@@ -238,14 +242,14 @@ class Hub(DataUpdateCoordinator[Snapshot]):
             Charger(serial, slot, car=self.goe.live[serial].get("car"), nrg_w=self.goe.live[serial].get("nrg"))
             for slot, serial in enumerate(self.serials)
         ]
-        decision = decide(self.settings, chargers, house, plan, now, self.memory)
+        decision = decide(self.settings, chargers, house, plans, now, self.memory)
         self.settings.apply(decision.switches)
         self._log_roles(decision)
         for serial, charger_decision in decision.chargers.items():
             await self.goe.send(serial, charger_decision.command, now)
         self._store.async_delay_save(self._stored, 5)
         self._schedule_wakeup(now, decision.next_wakeup, self.goe.next_retry_at(), self._burst_until)
-        return Snapshot(plan, decision, self.memory.sample, usable, history)
+        return Snapshot(plan, plans, decision, self.memory.sample, usable, history)
 
     def _stored(self) -> dict:
         return {

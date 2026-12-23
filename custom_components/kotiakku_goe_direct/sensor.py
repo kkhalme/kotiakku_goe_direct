@@ -134,7 +134,7 @@ class RoleSensor(HubEntity, SensorEntity):
         live = self.coordinator.goe.live.get(self.serial, {})
         windows = None
         if d:
-            trips = self.snapshot.plan.trip_windows
+            trips = self.snapshot.plans[self.serial].trip_windows
             windows = [{**window_attrs(w), "trip": w in trips} for w in d.windows]
         return {
             "command": d and wanted_state(d.command),
