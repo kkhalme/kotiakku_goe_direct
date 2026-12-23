@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 
 from .model import CAR_SOC_HYST_PCT, Car, Charger, ChargerMemory, Memory, SocStep
 
@@ -35,6 +35,21 @@ def held_soc(held: float | None, soc: float | None) -> float | None:
     if held is None or soc > held or soc <= held - CAR_SOC_HYST_PCT:
         return soc
     return held
+
+
+def zones_by_serial(data: Mapping, serial_keys: Sequence[str], zone_keys: Sequence[str]) -> dict[str, str]:
+    """Configured zones by charger serial."""
+    return {
+        str(data[key]).strip(): data[zone_key]
+        for key, zone_key in zip(serial_keys, zone_keys)
+        if data.get(key) and data.get(zone_key)
+    }
+
+
+def moved_zones(old: Mapping, new: Mapping, serial_keys: Sequence[str], zone_keys: Sequence[str]) -> dict[str, str]:
+    """``old`` zones under ``new``'s slots: a charger that changed slot keeps its zone."""
+    zones = zones_by_serial(old, serial_keys, zone_keys)
+    return {zone_key: zones[new[key]] for key, zone_key in zip(serial_keys, zone_keys) if new.get(key) in zones}
 
 
 def _forget(mem: ChargerMemory) -> None:

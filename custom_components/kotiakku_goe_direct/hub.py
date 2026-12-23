@@ -40,7 +40,7 @@ from .const import (
     STORE_KEY,
 )
 from .core import planner
-from .core.cars import active_step, match_cars, soc_steps
+from .core.cars import active_step, match_cars, soc_steps, zones_by_serial
 from .core.engine import decide, ev_for_window, note_draw, pair_base, reconciled_reading
 from .core.model import (
     IDLE_COMPLETE_W,
@@ -120,11 +120,7 @@ class Hub(DataUpdateCoordinator[Snapshot]):
         )
         self.conf = dict(entry.data)
         self.serials = [s for key in CONF_CHARGER_SERIALS if (s := str(self.conf.get(key) or "").strip())]
-        self.zones = {
-            serial: zone
-            for key, zone_key in zip(CONF_CHARGER_SERIALS, CONF_CHARGER_ZONES)
-            if (serial := self.entity(key)) and (zone := self.entity(zone_key))
-        }
+        self.zones = zones_by_serial(self.conf, CONF_CHARGER_SERIALS, CONF_CHARGER_ZONES)
         self.settings = Settings()
         for slot, serial in enumerate(self.serials):
             self.settings.add_charger(serial, slot)

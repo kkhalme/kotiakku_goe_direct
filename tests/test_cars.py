@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from core import planner
-from core.cars import active_step, held_soc, match_cars, soc_steps, step_at
+from core.cars import active_step, held_soc, match_cars, moved_zones, soc_steps, step_at
 from core.engine import decide
 from core.model import (
     CAR_CHARGING,
@@ -200,6 +200,14 @@ def test_a_replacement_car_does_not_inherit_the_soc():
     assert garage.memory.of("A").car_soc == 10
 
 
+def test_a_charger_that_changes_slot_keeps_its_zone():
+    serials, zones = ("s1", "s2", "s3"), ("z1", "z2", "z3")
+    old = {"s1": "A", "s2": "B", "s3": "C", "z1": "zone.a", "z2": "zone.b", "z3": "zone.c"}
+    assert moved_zones(old, {"s1": "A", "s2": "C"}, serials, zones) == {"z1": "zone.a", "z2": "zone.c"}
+    assert moved_zones(old, {"s1": "B", "s2": "A"}, serials, zones) == {"z1": "zone.b", "z2": "zone.a"}
+    assert moved_zones(old, {"s1": "A", "s2": "new"}, serials, zones) == {"z1": "zone.a"}
+
+
 # Charging
 
 
@@ -267,6 +275,33 @@ def test_without_waiting_it_charges_in_every_affordable_slot():
     assert garage.decision.next_wakeup == EVENING.replace(hour=20)
     assert garage.step(EVENING.replace(hour=20)).role("A") == ROLE_SURPLUS
     assert garage.step(EVENING.replace(hour=22)).role("A") == ROLE_FULL
+
+
+def _finish_no_wait_step(price, next_step, leftover=0, hour=21):
+    """A car charging in a no-wait step at ``hour`` reaches ``next_step``. The night is cheap from 23."""
+    attrs = attrs_for(EVENING, lambda h: 0.05 if h >= 23 else price, lambda h: 0.05 if h < 6 else 0.40)
+    garage = Garage(attrs).park("A", "x", 29, (SocStep(0, 0.30, False), next_step))
+    assert garage.step(EVENING.replace(hour=hour)).role() == ROLE_FULL
+    garage.chargers["A"].car, garage.chargers["A"].nrg_w = CAR_CHARGING, 11000
+    garage.cars["x"].soc = 30
+    return garage.step(garage.now + timedelta(minutes=5), leftover=leftover)
+
+
+@pytest.mark.parametrize("price", [0.28, 0.15])
+def test_a_waiting_step_after_a_no_wait_step_stops_until_its_window(price):
+    garage = _finish_no_wait_step(price, SocStep(30, 0.20))
+    assert not garage.on()
+    assert garage.step(EVENING.replace(hour=22, minute=45)).role() == ROLE_SURPLUS
+    assert garage.step(EVENING.replace(hour=23)).role() == ROLE_FULL
+
+
+def test_a_waiting_step_after_a_no_wait_step_goes_on_inside_its_window():
+    assert _finish_no_wait_step(0.28, SocStep(30, 0.20), hour=23).role() == ROLE_FULL
+
+
+def test_a_waiting_step_after_a_no_wait_step_continues_on_surplus():
+    garage = _finish_no_wait_step(0.15, SocStep(30, 0.20), leftover=6000)
+    assert garage.role() == ROLE_SURPLUS and garage.on()
 
 
 def test_without_waiting_sun_and_enough_solar_do_not_hold_it_back():

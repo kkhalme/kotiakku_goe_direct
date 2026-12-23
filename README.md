@@ -92,7 +92,7 @@ For example 0 % → 0.30, 30 % → 0.20, 80 % → -1.
 - **Which car**: a car is matched when the charger has a car plugged in, the tracked car is in that charger's zone (`in_zones` of its tracker) and its own cable is connected. It stays matched until the charger or the car reports unplugged, so location drift, a sensor gap or a restart does not change it. Two plugged-in cars in one zone match nothing.
 - **Guests**: a car that is not matched follows the shared knobs, also when a tracked car stands unplugged in the same zone. The same goes for a car below its first step or without a known SoC.
 - **Raised step** (max price above *electricity price ceiling*): follows DailyTrip rules under any of the three surplus policies. A dearer window before the next deadline is used instead of waiting for a cheaper day, and *Enough solar* does not skip it.
-- **Step changes**: a rising SoC moves to the next step at once and stops a window that is too dear for it. The SoC counts as fallen only after 2 percentage points.
+- **Step changes**: a rising SoC moves to the next step at once and stops a window that is too dear for it. From a no-wait step to a waiting one, 22 kW stops unless the new step has a window right then, even when the current price is under its max; leftover can carry on. The SoC counts as fallen only after 2 percentage points.
 - **Leftover order**: highest max price first, then the priority number. An unplugged charger never goes first because of its price.
 - **Surplus price ceiling**: the higher of the shared one and the step's max price, so a car that may buy at 0.30 is not refused leftover at 0.28.
 - Force on, Force off, Force On Until Unplug and keep do not follow steps. Two cars at 22 kW share the group fuse as go-e balances it.

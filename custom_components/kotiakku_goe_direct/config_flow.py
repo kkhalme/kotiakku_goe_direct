@@ -35,6 +35,7 @@ from .const import (
     STEP_SOC,
     STEP_WAIT,
 )
+from .core.cars import moved_zones
 
 
 def _schema() -> vol.Schema:
@@ -186,7 +187,11 @@ class KotiakkuGoeDirectOptionsFlow(config_entries.OptionsFlow):
             if not errors:
                 self.hass.config_entries.async_update_entry(self.config_entry, data={**self._data, **cars})
                 return self.async_create_entry(title="", data={})
-        shown = user_input if user_input is not None else dict(self.config_entry.data)
+        shown = user_input
+        if shown is None:
+            old = self.config_entry.data
+            shown = {key: value for key, value in old.items() if key not in CONF_CHARGER_ZONES}
+            shown |= moved_zones(old, self._data, CONF_CHARGER_SERIALS, CONF_CHARGER_ZONES)
         return self.async_show_form(
             step_id="cars",
             data_schema=self.add_suggested_values_to_schema(_cars_schema(self._data), shown),
