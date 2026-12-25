@@ -20,6 +20,7 @@ METER_GAP_MIN_W = 1000
 METER_GAP_DIVISOR = 5
 LIMITED_MARGIN_MIN_W = 500
 LIMITED_MARGIN_DIVISOR = 10
+CAR_SOC_HYST_PCT = 2
 
 POLICY_SOLAR_PRIORITY = "SolarPriority"
 POLICY_SOLAR_AND_GRID = "SolarAndGrid"
@@ -121,6 +122,30 @@ class Charger:
         return self.car == CAR_COMPLETE and (self.nrg_w or 0) < IDLE_COMPLETE_W
 
 
+@dataclass(frozen=True)
+class SocStep:
+    """From ``soc`` percent up to the next step, grid power may cost at most ``max_price``.
+
+    ``wait_for_window`` charges in planned windows under that price; without it
+    the car charges in every slot at or under it.
+    """
+
+    soc: float
+    max_price: float
+    wait_for_window: bool = True
+
+
+@dataclass
+class Car:
+    """A tracked car. ``zones`` are the zones it is in, best match first."""
+
+    name: str
+    steps: tuple[SocStep, ...] = ()
+    soc: float | None = None
+    zones: tuple[str, ...] = ()
+    plugged: bool | None = None
+
+
 @dataclass
 class HouseReading:
     """Current Kotiakku state. ``sample`` is (solar_w, house_w, ev_w or None)
@@ -170,6 +195,12 @@ class Plan:
     carried: int = 0
     surplus_priced_out: list[Window] = field(default_factory=list)
     trip_windows: list[Window] = field(default_factory=list)
+    affordable: list[Window] = field(default_factory=list)
+    """Runs of slots at or under ``max_price``; used instead of windows without ``wait_for_window``."""
+    max_price: float = 0.0
+    raised: bool = False
+    """A SoC step allows more than the electricity price ceiling."""
+    wait_for_window: bool = True
 
     def in_window(self, now: datetime) -> bool:
         return any(w.start <= now < w.end for w in self.windows)
@@ -178,7 +209,8 @@ class Plan:
         return next((w for w in self.surplus_priced_out if w.start <= now < w.end), None)
 
     def next_boundary(self, now: datetime) -> datetime | None:
-        spans = self.windows + self.trip_windows + self.surplus_priced_out
+        charge = self.windows + self.trip_windows if self.wait_for_window else self.affordable
+        spans = charge + self.surplus_priced_out
         edges = [t for w in spans for t in (w.start, w.end) if t > now]
         return min(edges, default=None)
 
@@ -213,6 +245,8 @@ class ChargerMemory:
     offer_since: datetime | None = None
     on_since: datetime | None = None
     start_armed_at: datetime | None = None
+    parked_car: str | None = None
+    car_soc: float | None = None
 
 
 @dataclass

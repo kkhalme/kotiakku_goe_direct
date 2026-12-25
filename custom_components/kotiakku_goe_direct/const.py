@@ -11,6 +11,20 @@ CONF_SOLAR_TOMORROW_ENTITY = "solar_tomorrow_entity"
 CHARGER_SLOTS = 4
 CONF_CHARGER_SERIALS = tuple(f"charger_{slot}_serial" for slot in range(1, CHARGER_SLOTS + 1))
 
+CONF_CHARGER_ZONES = tuple(f"charger_{slot}_zone" for slot in range(1, CHARGER_SLOTS + 1))
+
+CAR_SLOTS = 2
+CONF_CAR_SOCS = tuple(f"car_{slot}_soc_entity" for slot in range(1, CAR_SLOTS + 1))
+CONF_CAR_TRACKERS = tuple(f"car_{slot}_tracker_entity" for slot in range(1, CAR_SLOTS + 1))
+CONF_CAR_PLUGS = tuple(f"car_{slot}_plug_entity" for slot in range(1, CAR_SLOTS + 1))
+CONF_CAR_STEPS = tuple(f"car_{slot}_soc_steps" for slot in range(1, CAR_SLOTS + 1))
+CAR_FIELDS = (*CONF_CAR_SOCS, *CONF_CAR_TRACKERS, *CONF_CAR_PLUGS, *CONF_CAR_STEPS, *CONF_CHARGER_ZONES)
+"""Everything on the Cars page."""
+
+STEP_SOC = "soc"
+STEP_MAX_PRICE = "max_price"
+STEP_WAIT = "wait_for_window"
+
 REQUIRED_ENTITIES = (
     CONF_PRICE_ENTITY,
     CONF_SOC_ENTITY,
