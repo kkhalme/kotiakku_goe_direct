@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 
 from homeassistant.components.device_tracker import ATTR_IN_ZONES
@@ -39,15 +39,16 @@ from .const import (
     DOMAIN,
     STORE_KEY,
 )
-from .core import planner
+from .core import deadline_charge, planner
 from .core.cars import active_step, match_cars, soc_steps, zones_by_serial
-from .core.engine import decide, ev_for_window, note_draw, pair_base, reconciled_reading
+from .core.engine import decide, ev_for_window, note_draw, note_plugged_at, pair_base, reconciled_reading
 from .core.model import (
     IDLE_COMPLETE_W,
     KOTIAKKU_AVG_S,
     TAKE_MIN_W,
     Car,
     Charger,
+    DeadlineCharge,
     Decision,
     HouseReading,
     Memory,
@@ -138,6 +139,7 @@ class Hub(DataUpdateCoordinator[Snapshot]):
         self._warned_units: set[str] = set()
         self._last_roles: dict[str, str] = {}
         self._last_windows = None
+        self._last_deadlines: dict[str, tuple] = {}
         self._last_steps: dict[str, tuple[str | None, SocStep | None]] = {}
         self._last_usable: bool | None = None
         self.price_days: dict = {}
@@ -158,6 +160,8 @@ class Hub(DataUpdateCoordinator[Snapshot]):
                 self.memory.of(serial).cut = bool(data.get("cut"))
                 self.memory.of(serial).parked_car = data.get("parked_car")
                 self.memory.of(serial).car_soc = data.get("car_soc")
+                self.memory.of(serial).plugged_at = data.get("plugged_at")
+                self.memory.of(serial).deadline_charges = deadline_charge.load(data.get("deadline_charges"))
         self.price_days = stored.get("days") or {}
         self.epoch_seen = stored.get("seen") or {}
         self._unsubs += await self.goe.async_subscribe(self.hass)
@@ -274,6 +278,7 @@ class Hub(DataUpdateCoordinator[Snapshot]):
         ]
         cars = self._cars()
         match_cars(chargers, cars, self.zones, self.memory)
+        note_plugged_at(chargers, self.memory, now)
         plans = self._charger_plans(attrs, now, plan, cars, inputs)
         usable = self._usable(now)
         history = planner.history_view(self.price_days, now)
@@ -327,13 +332,46 @@ class Hub(DataUpdateCoordinator[Snapshot]):
             if step not in planned:
                 planned[step] = planner.step_plan(attrs, now, self.settings, step, **inputs)
             plans[serial] = planned[step]
-        return plans
+        return {serial: self._with_deadlines(serial, plan, attrs, now) for serial, plan in plans.items()}
+
+    def _with_deadlines(self, serial: str, plan: Plan, attrs, now: datetime) -> Plan:
+        """``plan`` with this charger's deadline windows. Plans are shared between chargers, so it is copied."""
+        mem = self.memory.of(serial)
+        mem.deadline_charges = deadline_charge.pending(mem.deadline_charges, now)
+        windows, status = planner.deadline_charge_windows(
+            attrs,
+            now,
+            self.settings,
+            mem.deadline_charges,
+            plugged_at=mem.plugged_at,
+            history=self.price_days,
+            seen=self.epoch_seen,
+        )
+        spans = ", ".join(f"{w.start:%a %H:%M}–{w.end:%H:%M}" for w in windows) or "none"
+        if (status, spans) != self._last_deadlines.get(serial, (None, "none")):
+            _LOGGER.info("%s deadline charge %s: %s", serial, status, spans)
+            self._last_deadlines[serial] = (status, spans)
+        return replace(plan, deadline_charge_windows=windows, deadline_charge_status=status)
+
+    def deadline_charges(self, serial: str) -> list[DeadlineCharge]:
+        return self.memory.of(serial).deadline_charges
+
+    async def async_set_deadline_charges(self, serial: str, charges: list[DeadlineCharge]) -> None:
+        """Replace the list. Saved at once: a request must survive a restart right after it."""
+        self.memory.of(serial).deadline_charges = charges
+        await self._store.async_save(self._stored())
+        self.async_update_listeners()
+        self.request()
 
     def _stored(self) -> dict:
-        kept = ("last_plugged", "cut", "parked_car", "car_soc")
+        kept = ("last_plugged", "cut", "parked_car", "car_soc", "plugged_at")
         return {
             "chargers": {
-                serial: {name: getattr(self.memory.of(serial), name) for name in kept} for serial in self.serials
+                serial: {
+                    **{name: getattr(self.memory.of(serial), name) for name in kept},
+                    "deadline_charges": [asdict(charge) for charge in self.deadline_charges(serial)],
+                }
+                for serial in self.serials
             },
             "days": self.price_days,
             "seen": self.epoch_seen,

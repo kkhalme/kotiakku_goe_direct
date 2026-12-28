@@ -1,0 +1,368 @@
+"""Deadline charges: the slot search, the wait for prices, the list, and the roles they lead to."""
+
+import itertools
+import random
+from dataclasses import asdict
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import pytest
+from core import deadline_charge, planner
+from core.model import (
+    CAR_CHARGING,
+    CAR_IDLE,
+    CAR_WAITCAR,
+    POLICY_DAILY_TRIP,
+    POLICY_FORCE_OFF,
+    POLICY_SOLAR_AND_GRID,
+    POLICY_SOLAR_PRIORITY,
+    ROLE_FULL,
+    ROLE_OFF,
+    ROLE_SURPLUS,
+    DeadlineCharge,
+    Settings,
+)
+from test_cars import Garage, attrs_for
+
+HEL = ZoneInfo("Europe/Helsinki")
+Q = 900
+MORNING = datetime(2026, 1, 14, 10, tzinfo=HEL)
+AFTERNOON = datetime(2026, 1, 14, 14, tzinfo=HEL)
+BY = datetime(2026, 1, 15, 7, tzinfo=HEL)
+NO_FLEX = {"window_flex_pct": 0, "window_flex_eur": 0}
+
+
+def quarter_slots(prices, step=Q):
+    return [(i * step, (i + 1) * step, p) for i, p in enumerate(prices)]
+
+
+def total(slots):
+    return sum(e - s for s, e, _ in slots)
+
+
+def runs(slots):
+    return [(int(s // Q), int(e // Q)) for s, e, _ in planner._price_runs(slots, lambda _p: True)]
+
+
+# The slot search
+
+
+def brute_force(slots, target, block):
+    """Best (time, cost, runs) over every subset of ``slots``."""
+    best = None
+    for keep in itertools.product((False, True), repeat=len(slots)):
+        chosen = [s for s, k in zip(slots, keep) if k]
+        spans = planner._price_runs(chosen, lambda _p: True)
+        if total(chosen) > target or any(e - s < block for s, e, _ in spans):
+            continue
+        key = (-total(chosen), round(sum(p for *_, p in chosen), 6), len(spans))
+        best = key if best is None else min(best, key)
+    return best
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_cheapest_blocks_matches_brute_force(seed):
+    rng = random.Random(seed)
+    slots = quarter_slots([rng.choice([-0.02, 0.01, 0.05, 0.1, 0.2, 0.3]) for _ in range(12)])
+    if seed % 3 == 0:
+        del slots[rng.randrange(3, 9)]
+    chosen = planner.cheapest_blocks(slots, 8 * Q, 4 * Q)
+    found = (-total(chosen), round(sum(p for *_, p in chosen), 6), len(runs(chosen)))
+    assert found == brute_force(slots, 8 * Q, 4 * Q)
+
+
+def test_windows_cross_hour_edges_and_need_not_be_whole_hours():
+    prices = [0.2] * 40
+    prices[7:12] = [0.02] * 5  # 01:45–03:00
+    prices[21:32] = [0.03] * 11  # 05:15–08:00
+    assert runs(planner.cheapest_blocks(quarter_slots(prices), 4 * 3600, 3600)) == [(7, 12), (21, 32)]
+
+
+def test_a_dip_shorter_than_an_hour_does_not_make_a_window_of_its_own():
+    prices = [0.1] * 40
+    prices[30:33] = [0.09] * 3
+    prices[0:16] = [0.05] * 16
+    assert runs(planner.cheapest_blocks(quarter_slots(prices), 4 * 3600, 3600)) == [(0, 16)]
+
+
+def test_equal_cost_is_one_early_window():
+    assert runs(planner.cheapest_blocks(quarter_slots([0.1] * 56), 4 * 3600, 3600)) == [(0, 16)]
+
+
+def test_hourly_prices_and_nothing_to_choose_from():
+    hourly = quarter_slots([0.3, 0.1, 0.3, 0.05, 0.05, 0.3, 0.1], step=3600)
+    assert total(planner.cheapest_blocks(hourly, 4 * 3600, 3600)) == 4 * 3600
+    assert planner.cheapest_blocks([], 3600, 3600) == []
+    assert planner.cheapest_blocks(quarter_slots([0.1] * 3), 3600, 3600) == []
+
+
+# Planning
+
+
+def charge(by=BY, since=MORNING):
+    return DeadlineCharge(by.timestamp(), since.timestamp(), "x")
+
+
+def planned(attrs, now=AFTERNOON, charges=None, plugged_at=None, history=None, seen=None, **knobs):
+    windows, status = planner.deadline_charge_windows(
+        attrs,
+        now,
+        Settings(**{**NO_FLEX, **knobs}),
+        [charge()] if charges is None else charges,
+        plugged_at=plugged_at,
+        history=history,
+        seen=seen,
+    )
+    return [f"{w.start:%a %H:%M}-{w.end:%H:%M}" for w in windows], status
+
+
+def night(cheap=lambda h: 1 <= h < 5, low=0.25, high=0.28):
+    """14 Jan 24 h and 15 Jan; ``cheap`` takes the hour of the 15th, negative for the evening before."""
+
+    def price(h):
+        return low if cheap(h) else high
+
+    return attrs_for(AFTERNOON, lambda h: price(h - 24), price)
+
+
+def test_charges_above_the_shared_ceiling_and_up_to_its_own():
+    assert planned(night()) == (["Thu 01:00-05:00"], "planned")
+    assert planned(night(low=0.30, high=0.31)) == (["Thu 01:00-05:00"], "planned")
+
+
+def test_splits_when_that_is_cheaper():
+    attrs = night(lambda h: -1.25 <= h < 0.25 or 1.75 <= h < 4.25)
+    assert planned(attrs) == (["Wed 22:45-00:15", "Thu 01:45-04:15"], "planned")
+
+
+def test_partial_and_no_window_when_the_cap_is_too_low():
+    attrs = night(lambda h: -3 <= h < -2 or 2 <= h < 3.5 or 5 <= h < 5.75, high=0.4)
+    assert planned(attrs) == (["Wed 21:00-22:00", "Thu 02:00-03:30"], "partial")
+    assert planned(night(low=0.35, high=0.4)) == ([], "no_window")
+
+
+def test_grows_to_the_max_within_the_flex_and_under_the_cap():
+    def attrs(shoulder):
+        return attrs_for(AFTERNOON, lambda h: 0.5, lambda h: 0.25 if 1 <= h < 5 else shoulder if h < 7 else 0.5)
+
+    flex = {"window_flex_pct": 20, "window_flex_eur": 0.02}
+    windows, _status = planned(attrs(0.28), **flex)
+    assert windows in (["Thu 00:00-06:00"], ["Thu 01:00-07:00"])
+    assert planned(attrs(0.28), deadline_charge_price_ceiling=0.27, **flex) == (["Thu 01:00-05:00"], "planned")
+    assert planned(attrs(0.31), deadline_charge_price_ceiling=1, **flex) == (["Thu 01:00-05:00"], "planned")
+    assert planned(attrs(0.28), deadline_charge_max_h=4, **flex) == (["Thu 01:00-05:00"], "planned")
+
+
+def test_min_and_max_can_be_given_in_either_order():
+    assert planned(night(), deadline_charge_min_h=6, deadline_charge_max_h=4) == (["Thu 01:00-05:00"], "planned")
+
+
+@pytest.mark.parametrize("evening", [0.01, 0.29, 0.9])
+def test_nothing_is_planned_before_the_prices_reach_the_deadline(evening):
+    attrs = {**attrs_for(AFTERNOON, lambda h: evening, lambda h: 0.1), "raw_tomorrow": [], "tomorrow_valid": False}
+    for hour in (10, 13, 17, 20, 23):
+        now = MORNING.replace(hour=hour)
+        assert planned(attrs, now=now) == ([], "waiting_for_prices")
+        assert planned(attrs, now=now, daily_trip_charge_after_h=12) == ([], "waiting_for_prices")
+
+
+def test_a_price_tail_past_midnight_is_not_a_published_day():
+    attrs = {**night(), "tomorrow_valid": False}
+    assert planned(attrs) == ([], "waiting_for_prices")
+    assert planned(None) == planned({}) == ([], "waiting_for_prices")
+
+
+def test_a_deadline_days_ahead_waits_while_the_next_one_is_planned():
+    later = BY + timedelta(days=2)
+    assert planned(night(), charges=[charge(later)]) == ([], "waiting_for_prices")
+    assert planned(night(), charges=[charge(later), charge()]) == (["Thu 01:00-05:00"], "planned")
+
+
+def test_late_prices_are_planned_from_their_arrival():
+    attrs = night(lambda h: -7 <= h < -3 or 3 <= h < 7, low=0.1)
+    attrs["raw_today"][76:84] = [{**slot, "value": 0.05} for slot in attrs["raw_today"][76:84]]  # 19–21
+    day = datetime(2026, 1, 14, tzinfo=HEL)
+
+    def seen(at):
+        return {str(round(day.timestamp())): 1.0, str(round((day + timedelta(days=1)).timestamp())): at.timestamp()}
+
+    assert planned(attrs, seen=seen(AFTERNOON))[0][0] == "Wed 17:00-21:00"
+    late = MORNING.replace(hour=19, minute=30)
+    windows, status = planned(attrs, now=late, seen=seen(late))
+    assert status == "planned" and windows == ["Wed 19:30-21:00", "Thu 03:00-05:30"]
+
+
+def test_the_range_starts_at_the_last_charge_after_hour_that_leaves_the_minimum():
+    cheap_afternoon = night(lambda h: -9 <= h < -5, low=0.1)  # 15–19
+    assert planned(cheap_afternoon)[0][0] == "Wed 17:00-21:00"
+    assert planned(cheap_afternoon, daily_trip_charge_after_h=15)[0] == ["Wed 15:00-19:00"]
+    evening = BY.replace(hour=18)
+    start = planner._deadline_range_start(evening, 4 * 3600, 17)
+    assert datetime.fromtimestamp(start, HEL) == MORNING.replace(hour=17)
+    start = planner._deadline_range_start(evening.replace(hour=21), 4 * 3600, 17)
+    assert datetime.fromtimestamp(start, HEL) == BY.replace(hour=17)
+    start = planner._deadline_range_start(BY, 24 * 3600, 24)
+    assert datetime.fromtimestamp(start, HEL) == datetime(2026, 1, 14, tzinfo=HEL)
+
+
+def test_a_late_request_or_arrival_takes_the_time_left_from_the_next_slot():
+    late = BY.replace(hour=4, minute=5)
+    today = attrs_for(late, lambda h: 0.25, lambda h: 0.25)
+    assert planned(today, now=late, charges=[charge(since=late)]) == (["Thu 04:15-07:00"], "partial")
+    assert planned(today, now=late, plugged_at=late.timestamp()) == (["Thu 04:15-07:00"], "partial")
+    last = BY - timedelta(minutes=50)
+    assert planned(today, now=last, charges=[charge(since=last)]) == ([], "no_window")
+
+
+def test_two_deadlines_on_one_day_merge_and_two_nights_do_not():
+    same_day = [charge(), charge(BY.replace(hour=9))]
+    assert planned(night(), charges=same_day) == (["Thu 01:00-05:00"], "planned")
+    attrs = night(lambda h: 1 <= h < 5 or h >= 20)
+    evening = charge(BY.replace(hour=23, minute=59))
+    assert planned(attrs, charges=[charge(), evening])[0] == ["Thu 01:00-05:00", "Thu 19:45-23:45"]
+
+
+def test_dst_nights_keep_the_wall_clock_range_and_the_total():
+    for day in (datetime(2026, 3, 28, 14, tzinfo=HEL), datetime(2026, 10, 24, 14, tzinfo=HEL)):
+        start = planner.day_start(day)
+        quarters = int((planner.day_start(day, 2).timestamp() - start.timestamp()) / Q)
+        rows = [
+            {"start": start.timestamp() + i * Q, "end": start.timestamp() + (i + 1) * Q, "value": 0.2}
+            for i in range(quarters)
+        ]
+        by = planner.day_start(day, 1).replace(hour=7)
+        windows, status = planner.deadline_charge_windows(
+            {"raw_today": rows, "tomorrow_valid": True},
+            day,
+            Settings(**NO_FLEX, deadline_charge_min_h=13, deadline_charge_max_h=13),
+            [charge(by, day)],
+        )
+        assert status == "planned" and windows[0].start.hour == 17
+        assert sum(w.end.timestamp() - w.start.timestamp() for w in windows) == 13 * 3600
+        assert windows[-1].end.timestamp() <= by.timestamp()
+
+
+# The list
+
+
+def test_next_morning_follows_the_charge_before_knob():
+    assert planner.next_morning(MORNING, Settings()) == BY.timestamp()
+    assert planner.next_morning(BY - timedelta(minutes=1), Settings()) == BY.timestamp()
+    assert planner.next_morning(BY, Settings()) == (BY + timedelta(days=1)).timestamp()
+    midnight = datetime(2026, 1, 15, tzinfo=HEL).timestamp()
+    for hour in (0, 24):
+        assert planner.next_morning(MORNING, Settings(daily_trip_charge_before_h=hour)) == midnight
+
+
+def test_due_may_be_a_moment_a_date_or_nothing():
+    knobs = Settings(daily_trip_charge_before_h=6.5)
+    assert deadline_charge.deadline_of(BY, MORNING, knobs) == BY.timestamp()
+    assert deadline_charge.deadline_of(BY.replace(tzinfo=None), MORNING, knobs) == BY.timestamp()
+    half_past_six = datetime(2026, 1, 20, 6, 30, tzinfo=HEL).timestamp()
+    assert deadline_charge.deadline_of(date(2026, 1, 20), MORNING, knobs) == half_past_six
+    assert deadline_charge.deadline_of(None, MORNING, knobs) == BY.replace(hour=6, minute=30).timestamp()
+
+
+def test_list_adds_once_in_order_and_removes_one_by_one():
+    later = (BY + timedelta(days=1)).timestamp()
+    charges = deadline_charge.add([], later, MORNING, "Airport")
+    charges = deadline_charge.add(charges, BY.timestamp(), MORNING)
+    assert [c.name for c in charges] == ["Deadline charge", "Airport"]
+    again = deadline_charge.add(charges, later, AFTERNOON)
+    assert again == charges
+    renamed = deadline_charge.add(charges, later, AFTERNOON, "Ferry")[1]
+    assert (renamed.name, renamed.since) == ("Ferry", MORNING.timestamp())
+    assert deadline_charge.remove(charges, [charges[1].uid]) == charges[:1]
+    assert deadline_charge.pending(charges, BY) == charges[1:]
+    assert deadline_charge.load([asdict(c) for c in charges]) == charges
+    assert deadline_charge.load(None) == []
+
+
+# Whole nights through the engine
+
+
+class Trip(Garage):
+    """A ``Garage`` stepped every 15 minutes, with prices published at 14:00 and a midnight roll-over."""
+
+    def __init__(self, policy, attrs=None, **knobs):
+        super().__init__(None, policy=policy, now=MORNING, **{**NO_FLEX, **knobs})
+        self.all, self.full, self.lost = attrs or night(high=0.29), [], False
+        self.chargers["A"].car = CAR_WAITCAR
+
+    def ask(self, serial="A"):
+        mem = self.memory.of(serial)
+        mem.deadline_charges = deadline_charge.add(mem.deadline_charges, BY.timestamp(), self.now)
+        return self
+
+    def until(self, end):
+        while self.now < end:
+            if self.now.day == 15:
+                self.attrs = {"raw_today": self.all["raw_tomorrow"], "tomorrow_valid": False}
+            else:
+                valid = self.now >= AFTERNOON
+                self.attrs = {**self.all, "tomorrow_valid": valid, "raw_tomorrow": self.all["raw_tomorrow"] if valid else []}
+            if self.lost:
+                self.attrs = {}
+            for s in self.chargers:
+                mem = self.memory.of(s)
+                mem.deadline_charges = deadline_charge.pending(mem.deadline_charges, self.now)
+            self.step(self.now)
+            if self.role() == ROLE_FULL:
+                self.full.append(f"{self.now:%H:%M}")
+            self.now += timedelta(minutes=15)
+        return self
+
+
+FOUR_HOURS = [f"{h:02}:{m:02}" for h in range(1, 5) for m in (0, 15, 30, 45)]
+
+
+@pytest.mark.parametrize("policy", [POLICY_SOLAR_PRIORITY, POLICY_SOLAR_AND_GRID, POLICY_DAILY_TRIP])
+def test_every_surplus_policy_charges_the_night_and_then_goes_back(policy):
+    trip = Trip(policy, tomorrow_kwh=100).ask().until(BY + timedelta(hours=3))
+    assert trip.full == FOUR_HOURS
+    assert trip.memory.of("A").deadline_charges == [] and trip.role() == ROLE_SURPLUS
+    assert trip.plans["A"].deadline_charge_status is None
+
+
+def test_nothing_starts_early_when_the_charge_after_hour_is_before_the_prices():
+    attrs = attrs_for(AFTERNOON, lambda h: 0.21, lambda h: 0.25)
+    trip = Trip(POLICY_DAILY_TRIP, attrs, daily_trip_charge_after_h=10).ask().until(AFTERNOON)
+    assert trip.full == [] and trip.plans["A"].deadline_charge_status == "waiting_for_prices"
+    trip.until(BY)
+    assert trip.full[0] == "14:00" and len(trip.full) == 16
+
+
+def test_force_off_and_the_other_charger_stay_out_of_it():
+    trip = Trip(POLICY_FORCE_OFF).ask().until(BY)
+    assert trip.full == [] and trip.role() == ROLE_OFF
+    trip = Trip(POLICY_SOLAR_AND_GRID).ask("B").until(BY)
+    assert trip.full == [] and trip.plans["B"].deadline_charge_windows
+
+
+def test_a_surplus_only_soc_step_does_not_stop_it():
+    trip = Trip(POLICY_SOLAR_AND_GRID).park("A", "car", 85).ask().until(BY)
+    assert trip.plans["A"].max_price == -1 and trip.full == FOUR_HOURS
+
+
+def test_split_windows_follow_the_policy_in_between():
+    attrs = night(lambda h: -1.25 <= h < 0.25 or 1.75 <= h < 4.25, high=0.29)
+    trip = Trip(POLICY_SOLAR_PRIORITY, attrs).ask().until(BY.replace(hour=1))
+    assert trip.role() == ROLE_SURPLUS and len(trip.full) == 6
+    trip.until(BY)
+    assert len(trip.full) == 16 and trip.full[6] == "01:45"
+
+
+def test_replugging_replans_the_time_left():
+    trip = Trip(POLICY_SOLAR_AND_GRID).ask().until(BY.replace(hour=2))
+    trip.chargers["A"].car = CAR_IDLE
+    trip.until(BY.replace(hour=4))
+    trip.full, trip.chargers["A"].car = [], CAR_CHARGING
+    trip.until(BY)
+    assert trip.plans["A"].deadline_charge_status == "partial"
+    assert (trip.full[0], trip.full[-1], len(trip.full)) == ("04:00", "06:45", 12)
+
+
+def test_losing_the_price_sensor_after_midnight_keeps_the_window():
+    trip = Trip(POLICY_SOLAR_AND_GRID).ask().until(BY.replace(hour=2))
+    trip.lost = True
+    assert trip.until(BY).full == FOUR_HOURS

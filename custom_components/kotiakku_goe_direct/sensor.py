@@ -6,8 +6,10 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.const import UnitOfPower
+from homeassistant.util import dt as dt_util
 
 from .const import CONF_PRICE_ENTITY
+from .core.model import DEADLINE_FORCE_OFF, POLICY_FORCE_OFF
 from .entity import HubEntity, iso, window_attrs
 from .goe import wanted_state
 
@@ -135,10 +137,16 @@ class RoleSensor(HubEntity, SensorEntity):
         windows = plan = None
         if d:
             plan = self.snapshot.plans[self.serial]
-            trips = plan.trip_windows
-            windows = [{**window_attrs(w), "trip": w in trips} for w in d.windows]
+            trips, deadlines = plan.trip_windows, plan.deadline_charge_windows
+            windows = [
+                {**window_attrs(w), "trip": w in trips, "deadline_charge": w in deadlines} for w in d.windows
+            ]
         mem = self.coordinator.memory.of(self.serial)
         car = self.snapshot and self.snapshot.cars.get(mem.parked_car)
+        deadlines = self.coordinator.deadline_charges(self.serial)
+        status = plan and plan.deadline_charge_status
+        if deadlines and self.coordinator.settings.policy[self.serial] == POLICY_FORCE_OFF:
+            status = DEADLINE_FORCE_OFF
         return {
             "command": d and wanted_state(d.command),
             "windows": windows,
@@ -156,6 +164,8 @@ class RoleSensor(HubEntity, SensorEntity):
             "car_soc": mem.car_soc,
             "max_price": plan and plan.max_price,
             "wait_for_window": plan and plan.wait_for_window,
+            "deadline_charge_by": iso(dt_util.as_local(dt_util.utc_from_timestamp(deadlines[0].by)) if deadlines else None),
+            "deadline_charge_status": status,
         }
 
 

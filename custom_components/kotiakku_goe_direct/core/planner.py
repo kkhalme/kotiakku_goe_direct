@@ -13,7 +13,18 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import NamedTuple
 
-from .model import Plan, Settings, SocStep, Window
+from .model import (
+    DEADLINE_CHARGE_BLOCK_S,
+    DEADLINE_NO_WINDOW,
+    DEADLINE_PARTIAL,
+    DEADLINE_PLANNED,
+    DEADLINE_WAITING,
+    DeadlineCharge,
+    Plan,
+    Settings,
+    SocStep,
+    Window,
+)
 
 GAP_S = 60
 EPS_S = 30
@@ -217,20 +228,24 @@ def epoch_day(slots: list[Slot], now: datetime, offset: int, tomorrow_valid: boo
     return day_start(now, offset).timestamp()
 
 
+def first_seen(seen: dict | None, epoch_start: float) -> float | None:
+    """When the epoch was first seen. ``None`` when unknown or when it is the first epoch on record."""
+    first = (seen or {}).get(str(round(epoch_start)))
+    earlier = any(float(k) < epoch_start - TS_EPS_S for k in seen or {})
+    return float(first) if first is not None and earlier else None
+
+
 def note_epoch(seen: dict | None, epoch_start: float | None, now: datetime) -> tuple[dict, float | None]:
     """Remember when this epoch was first seen. The first epoch on record carries nothing."""
     seen = dict(seen or {})
     if epoch_start is None:
         return seen, None
     key = str(round(epoch_start))
-    first = seen.get(key)
-    if first is None:
-        first = now.timestamp()
+    if seen.get(key) is None:
         oldest = day_start(now, -PAST_DAYS - 1).timestamp()
         seen = {k: v for k, v in seen.items() if float(k) >= oldest - TS_EPS_S}
-        seen[key] = first
-    earlier = any(float(k) < epoch_start - TS_EPS_S for k in seen)
-    return seen, (float(first) if earlier else None)
+        seen[key] = now.timestamp()
+    return seen, first_seen(seen, epoch_start)
 
 
 def update_history(
@@ -417,6 +432,12 @@ def usable_solar_end(periods: list[Slot], now: datetime, limit: float) -> float 
     return max(ends, default=None)
 
 
+def _hour_limits(low, high) -> tuple[float, float]:
+    """``low`` and ``high`` clamped to 15 min to 24 h, the smaller first."""
+    low, high = sorted(min(24.0, max(0.25, float(hours))) for hours in (low, high))
+    return low, high
+
+
 @dataclass(frozen=True)
 class WindowKnobs:
     """Window search knobs, already clamped to usable ranges."""
@@ -433,11 +454,10 @@ class WindowKnobs:
 
     @classmethod
     def from_settings(cls, settings: Settings) -> WindowKnobs:
-        min_h = min(24.0, max(0.25, float(settings.window_min_h)))
-        max_h = min(24.0, max(0.25, float(settings.window_max_h)))
+        min_h, max_h = _hour_limits(settings.window_min_h, settings.window_max_h)
         return cls(
-            min_h=min(min_h, max_h),
-            max_h=max(min_h, max_h),
+            min_h=min_h,
+            max_h=max_h,
             ceiling=float(settings.electricity_price_ceiling),
             flex_pct=max(float(settings.window_flex_pct), 0.0),
             flex_eur=max(float(settings.window_flex_eur), 0.0),
@@ -719,3 +739,164 @@ def step_plan(attrs: Mapping | None, now: datetime, settings: Settings, step: So
     result.raised = step.max_price > ceiling
     result.wait_for_window = step.wait_for_window
     return result
+
+
+def morning_of(day: datetime, settings: Settings) -> float:
+    """The daily-trip charge-before hour on ``day``'s local date."""
+    return _daily_deadline(day, float(settings.daily_trip_charge_before_h))
+
+
+def next_morning(now: datetime, settings: Settings) -> float:
+    """The first daily-trip charge-before hour after ``now``."""
+    mornings = (morning_of(day_start(now, offset), settings) for offset in range(-1, 3))
+    return next(ts for ts in mornings if ts > now.timestamp())
+
+
+def _touching(a: Slot, b: Slot) -> bool:
+    """``b`` follows ``a`` without a gap."""
+    return abs(b[0] - a[1]) <= GAP_S
+
+
+def cheapest_blocks(slots: list[Slot], target_s: float, block_s: float) -> list[Slot]:
+    """The cheapest slots adding up to ``target_s``, in unbroken runs of at least ``block_s``.
+
+    Takes as much time as fits when the target does not. Equal cost prefers fewer runs, then an earlier end.
+    """
+    # (total time, length of the open run capped at block_s) -> (cost, runs, last slot index, chosen slots).
+    # The chosen slots are a linked list, so states share their history.
+    states: dict[tuple[float, float], tuple] = {(0.0, 0.0): (0.0, 0, -1, None)}
+
+    def closed(run: float) -> bool:
+        return run == 0 or run + EPS_S >= block_s
+
+    for k, slot in enumerate(slots):
+        duration = slot[1] - slot[0]
+        broken = k > 0 and not _touching(slots[k - 1], slot)
+        following: dict[tuple[float, float], tuple] = {}
+
+        def offer(key, value) -> None:
+            if key not in following or value[:3] < following[key][:3]:
+                following[key] = value
+
+        for (total, run), value in states.items():
+            if closed(run):
+                offer((total, 0.0), value)
+                if broken:
+                    run = 0.0
+            elif broken:
+                continue
+            if total + EPS_S < target_s or not closed(run):
+                cost, runs, _last, chosen = value
+                cost = round(cost + slot[2] * duration / 3600.0, 9)
+                offer(
+                    (total + duration, min(block_s, run + duration)),
+                    (cost, runs + (run == 0), k, (chosen, slot)),
+                )
+        states = following
+    done = [(-min(total, target_s), *value) for (total, run), value in states.items() if closed(run)]
+    chosen = min(done, key=lambda item: item[:4])[4]
+    out = []
+    while chosen is not None:
+        chosen, slot = chosen
+        out.append(slot)
+    return out[::-1]
+
+
+def _grow_blocks(slots: list[Slot], chosen: list[Slot], max_s: float, allowed: float) -> list[Slot]:
+    """Extend the chosen runs one neighbouring slot at a time, cheapest first, up to ``max_s`` in total."""
+    picked = set(chosen)
+    total = sum(slot[1] - slot[0] for slot in chosen)
+    while True:
+        options = [
+            (slot[2], slot)
+            for k, slot in enumerate(slots)
+            if slot not in picked
+            and slot[2] <= allowed + PRICE_EPS
+            and total + slot[1] - slot[0] <= max_s + EPS_S
+            and (
+                (k > 0 and slots[k - 1] in picked and _touching(slots[k - 1], slot))
+                or (k + 1 < len(slots) and slots[k + 1] in picked and _touching(slot, slots[k + 1]))
+            )
+        ]
+        if not options:
+            return sorted(picked)
+        slot = min(options)[1]
+        picked.add(slot)
+        total += slot[1] - slot[0]
+
+
+def _deadline_range_start(by: datetime, min_s: float, after_h: float) -> float:
+    """The last daily-trip charge-after hour that leaves at least ``min_s`` before ``by``."""
+    latest = by.timestamp() - min_s
+    starts = (_daily_deadline(day_start(by, -offset), after_h) for offset in range(4))
+    return next(ts for ts in starts if ts <= latest + EPS_S)
+
+
+def _known_until(slots: list[Slot], by: float, now: datetime, tomorrow_valid: bool) -> bool:
+    """Prices are published up to ``by``. A price tail after midnight is not a published day."""
+    if by > day_start(now, 1).timestamp() + TS_EPS_S and not tomorrow_valid:
+        return False
+    return any(slot[0] < by - TS_EPS_S and slot[1] >= by - EPS_S for slot in slots)
+
+
+def deadline_charge_windows(
+    attrs: Mapping | None,
+    now: datetime,
+    settings: Settings,
+    charges: Iterable[DeadlineCharge],
+    *,
+    plugged_at: float | None = None,
+    history: dict | None = None,
+    seen: dict | None = None,
+) -> tuple[list[Window], str | None]:
+    """Windows for all ``charges`` and the status of the earliest one.
+
+    Each deadline takes the cheapest ``deadline_charge_min_h`` under its own price ceiling,
+    split where that is cheaper, then grows by the window flex. Nothing is planned until
+    prices are known up to the deadline. The range starts at fixed moments (charge-after
+    hour, request, arrival of the car or of the prices), so the windows do not slide.
+    """
+    published = tomorrow_prices_ok(attrs)
+    live = price_slots(attrs, now)
+    if not _on_day(live, *_day_bounds(now, 0)):
+        today = _cached_day(_cached_days(history), day_start(now).timestamp())
+        live = sorted(live + (today.slots if today else []))
+    slots, _offset = epoch_curve(live, now, history, published)
+    min_h, max_h = _hour_limits(settings.deadline_charge_min_h, settings.deadline_charge_max_h)
+    min_s, max_s = min_h * 3600.0, max_h * 3600.0
+    flex_pct, flex_eur = max(float(settings.window_flex_pct), 0.0), max(float(settings.window_flex_eur), 0.0)
+    ceiling = float(settings.deadline_charge_price_ceiling)
+    picked: set[Slot] = set()
+    statuses = []
+    for charge in sorted(charges, key=lambda charge: charge.by):
+        if not _known_until(slots, charge.by, now, published):
+            statuses.append(DEADLINE_WAITING)
+            continue
+        by = datetime.fromtimestamp(charge.by, now.tzinfo)
+        priced_at = first_seen(seen, day_start(datetime.fromtimestamp(charge.by - 1, now.tzinfo)).timestamp())
+        start = max(
+            _deadline_range_start(by, min_s, float(settings.daily_trip_charge_after_h)),
+            charge.since,
+            plugged_at or 0.0,
+            priced_at or 0.0,
+        )
+        usable = [
+            slot
+            for slot in slots
+            if slot[0] >= start - TS_EPS_S and slot[1] <= charge.by + EPS_S and slot[2] <= ceiling + PRICE_EPS
+        ]
+        chosen = cheapest_blocks(usable, min_s, DEADLINE_CHARGE_BLOCK_S)
+        if not chosen:
+            statuses.append(DEADLINE_NO_WINDOW)
+            continue
+        enough = sum(slot[1] - slot[0] for slot in chosen) + EPS_S >= min_s
+        statuses.append(DEADLINE_PLANNED if enough else DEADLINE_PARTIAL)
+        if flex_pct > 0 or flex_eur > 0:
+            avg = weighted_avg(chosen)
+            chosen = _grow_blocks(usable, chosen, max_s, avg + _allowance(avg, flex_pct, flex_eur))
+        picked.update(chosen)
+    windows = [
+        Window(datetime.fromtimestamp(s, now.tzinfo), datetime.fromtimestamp(e, now.tzinfo), avg)
+        for s, e, avg in _price_runs(list(picked), lambda _price: True)
+    ]
+    return windows, statuses[0] if statuses else None

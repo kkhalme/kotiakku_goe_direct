@@ -1,12 +1,13 @@
 """Tracked cars on chargers and their SoC steps, through the real planner and engine."""
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
 from core import planner
 from core.cars import active_step, held_soc, match_cars, moved_zones, soc_steps, step_at
-from core.engine import decide
+from core.engine import decide, note_plugged_at
 from core.model import (
     CAR_CHARGING,
     CAR_COMPLETE,
@@ -75,6 +76,7 @@ class Garage:
         self.now = now or self.now
         chargers = list(self.chargers.values())
         match_cars(chargers, self.cars, ZONES, self.memory)
+        note_plugged_at(chargers, self.memory, self.now)
         self.days, self.seen, seen = planner.update_history(self.attrs, self.now, self.days, self.seen, None)
         inputs = {"lat": 60.2, "lon": 24.9, "tomorrow_kwh": self.tomorrow_kwh, "history": self.days, "epoch_seen": seen}
         self.plans = {}
@@ -85,6 +87,17 @@ class Garage:
                 if step
                 else planner.plan(self.attrs, self.now, self.settings, **inputs)
             )
+            mem = self.memory.of(s)
+            windows, status = planner.deadline_charge_windows(
+                self.attrs,
+                self.now,
+                self.settings,
+                mem.deadline_charges,
+                plugged_at=mem.plugged_at,
+                history=self.days,
+                seen=self.seen,
+            )
+            self.plans[s] = replace(self.plans[s], deadline_charge_windows=windows, deadline_charge_status=status)
         house = HouseReading(house_soc, True, (leftover + 1000, 1000, 0))
         self.decision = decide(self.settings, chargers, house, self.plans, self.now, self.memory)
         self.settings.apply(self.decision.switches)

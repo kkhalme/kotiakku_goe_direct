@@ -5,12 +5,20 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 
-from . import binary_sensor, number, select, sensor, switch
+from . import binary_sensor, button, number, select, sensor, switch, todo
 from .entity import unique_id
 from .hub import Hub
 
-PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.NUMBER, Platform.SELECT, Platform.SWITCH]
-PLATFORM_MODULES = (sensor, binary_sensor, number, select, switch)
+PLATFORMS = [
+    Platform.SENSOR,
+    Platform.BINARY_SENSOR,
+    Platform.NUMBER,
+    Platform.SELECT,
+    Platform.SWITCH,
+    Platform.BUTTON,
+    Platform.TODO,
+]
+PLATFORM_MODULES = (sensor, binary_sensor, number, select, switch, button, todo)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

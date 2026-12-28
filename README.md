@@ -46,7 +46,8 @@ Per charger (`<serial>`):
 - `number.kotiakku_goe_direct_priority_<serial>`: leftover order, 1 is highest; ties go to the earlier charger slot.
 - `switch.kotiakku_goe_direct_until_unplug_<serial>`: Force On Until Unplug, 22 kW until that car unplugs.
 - `switch.kotiakku_goe_direct_after_charge_complete_keep_enable_<serial>` (default on) and `switch.kotiakku_goe_direct_after_charge_complete_keep_<serial>`: see *Keep* below.
-- `sensor.kotiakku_goe_direct_role_<serial>`: `full`, `keep`, `surplus` or `off`, with the command, car, nrg, share, hold deadlines, `priced_out`, `parked_car`, `car_soc`, `max_price` and `wait_for_window` as attributes. `windows` lists the running and upcoming windows this charger's policy will charge at 22 kW under current conditions (`start`, `end`, `avg`, and `trip` for a DailyTrip trip window). SolarAndGrid has the windows, and DailyTrip also has its trip windows. SolarPriority has the windows only while solar is not enough, so the list empties or refills when Enough solar flips. Force on and Force off have none. Force On Until Unplug does not change the list. A car's SoC step changes the list, see *Car SoC steps*.
+- `todo.kotiakku_goe_direct_deadline_charges_<serial>`: the charger's deadlines, see *Deadline charge*. `button.kotiakku_goe_direct_deadline_charge_add_next_morning_<serial>` adds the next *daily trip charge before hour*, `button.kotiakku_goe_direct_deadline_charge_remove_all_<serial>` empties the list.
+- `sensor.kotiakku_goe_direct_role_<serial>`: `full`, `keep`, `surplus` or `off`, with the command, car, nrg, share, hold deadlines, `priced_out`, `parked_car`, `car_soc`, `max_price`, `wait_for_window`, `deadline_charge_by` (the next deadline) and `deadline_charge_status` as attributes. `windows` lists the running and upcoming windows this charger's policy will charge at 22 kW under current conditions (`start`, `end`, `avg`, `trip` for a DailyTrip trip window, and `deadline_charge` for a deadline window). SolarAndGrid has the windows, and DailyTrip also has its trip windows. SolarPriority has the windows only while solar is not enough, so the list empties or refills when Enough solar flips. Force on and Force off have none. Force On Until Unplug does not change the list. A car's SoC step changes the list, see *Car SoC steps*. Deadline windows are added under all three surplus policies.
 
 Shared (windows and priced-out spans here follow the shared price knobs, not a car's SoC step):
 
@@ -54,7 +55,7 @@ Shared (windows and priced-out spans here follow the shared price knobs, not a c
 - `binary_sensor.kotiakku_goe_direct_solar_enough`: SolarPriority skips 22 kW; attributes `gating_day`, `gating_kwh`, `today_kwh`, `tomorrow_kwh`, `usable_end`.
 - `sensor.kotiakku_goe_direct_available_surplus`: surplus from the latest Kotiakku average still free for surplus chargers (W).
 - `binary_sensor.kotiakku_goe_direct_surplus_priced_out`: on while the spot slot is above the surplus charging price ceiling; attributes `ceiling`, `until`, `avg`, `spans` (upcoming priced-out spans).
-- Numbers (defaults): window min / max 2 / 5 h, price ceiling 0.2, window price flex percentage 20 % / 0.02 €, daily trip charge after hour 17 h, daily trip charge before hour 7 h, daily trip price flex percentage 5 % / 0.03 €, SoC on 92 %, SoC hysteresis 2 %, surplus start 2000 W, surplus charging price ceiling 0.25, hold 15 min, per-charger amp cap 32 A, max 1-phase amp 32 A, group lot 50 A, enough solar 40 kWh, Off-Sun PV Power Below 1 kW, keep amp 6 A.
+- Numbers (defaults): window min / max 2 / 5 h, price ceiling 0.2, window price flex percentage 20 % / 0.02 €, daily trip charge after hour 17 h, daily trip charge before hour 7 h, daily trip price flex percentage 5 % / 0.03 €, deadline charge min / max 4 / 6 h, deadline charge price ceiling 0.30, SoC on 92 %, SoC hysteresis 2 %, surplus start 2000 W, surplus charging price ceiling 0.25, hold 15 min, per-charger amp cap 32 A, max 1-phase amp 32 A, group lot 50 A, enough solar 40 kWh, Off-Sun PV Power Below 1 kW, keep amp 6 A.
 - Selects: keep phase (3-phase), surplus preferred start phase (1-phase).
 
 ## Behaviour
@@ -63,7 +64,7 @@ Shared (windows and priced-out spans here follow the shared price knobs, not a c
 
 Each charger has one role, first match wins:
 
-1. **full** (22 kW: `psm=2`, `amp=32`, `lot=50`, `frc=2`): Force On Until Unplug, **Force on**, **SolarAndGrid** or **DailyTrip** inside a window, **DailyTrip** inside its trip window, or **SolarPriority** inside a window when solar is not enough.
+1. **full** (22 kW: `psm=2`, `amp=32`, `lot=50`, `frc=2`): Force On Until Unplug, **Force on**, **SolarAndGrid** or **DailyTrip** inside a window, **DailyTrip** inside its trip window, **SolarPriority** inside a window when solar is not enough, or any of those three inside a deadline window.
 2. **keep** (`psm`/`amp` from the keep knobs, `lot=50`, `frc=2`): the keep switch is on.
 3. **surplus**: **SolarPriority**, **SolarAndGrid** or **DailyTrip** outside full power.
 4. **off** (`frc=1`): everything else, including **Force off**.
@@ -78,6 +79,19 @@ Each charger has one role, first match wins:
 - The plan depends on prices, forecasts and knobs, not on the clock: a window that has ended stays the plan until the inputs change.
 - The search is a two-day price epoch: today + tomorrow once `tomorrow_valid` is set, otherwise yesterday + today from the stored cache. Midnight therefore does not drop a window that crosses midnight. When a new epoch arrives, a window that was already running is kept until it ends; one that had not started is dropped. `sensor.kotiakku_goe_direct_spot_price_history` exposes that cache (yesterday's average as the state).
 - **Enough solar**: the gating day is today until tomorrow's prices are in and today's last period at or above *Off-Sun PV Power Below* has ended (any production when the limit is 0); then tomorrow. Enough means that day's forecast kWh is at least *enough solar*.
+
+### Deadline charge
+
+For a morning that needs a long charge. Each charger has its own list of deadlines, and each one is used once: it leaves the list when it has passed.
+
+- **Adding**: press the button for the next morning, or add an item to the to-do list. A due date and time is that moment, a date alone means that day at *daily trip charge before hour*, and no due date means the next morning. A past deadline is refused. The same deadline is listed once.
+- **Removing**: delete or tick an item, or press the remove-all button.
+- **Windows**: the cheapest price slots that add up to *deadline charge min* (4 h) before the deadline, at 22 kW, split into several windows where that is cheaper. Each window is at least 1 h of consecutive slots and may start at any slot edge. At equal cost, fewer windows win. They then grow slot by slot within the window price flex, up to *deadline charge max* (6 h) in total. Both limits are totals over all windows.
+- **Price ceiling**: a slot above *deadline charge price ceiling* is never used. When less than the minimum fits under it, or less time is left, it charges what fits in pieces of at least 1 h. *Electricity price ceiling* and a car's SoC step do not apply, and neither do *Enough solar* and the off-sun mask.
+- **Waiting for prices**: nothing is planned until prices are published all the way to the deadline (`tomorrow_valid` for a deadline tomorrow), so an evening is not used up before the night's prices are known. Without prices it does not charge. Today's prices are cached, so losing the price sensor after midnight does not stop it.
+- **Range**: from the last *daily trip charge after hour* that leaves the minimum before the deadline, and never before the request, the arrival of the car or the arrival of the prices. A replugged car gets a new plan for the time left.
+- **Policies**: SolarPriority, SolarAndGrid and DailyTrip. The policy's own windows still run, and it applies as usual between and after the deadline windows. **Force off** stays off.
+- `deadline_charge_status` is about the next deadline: `waiting_for_prices`, `planned`, `partial` (less than the minimum fits), `no_window` or `force_off`.
 
 ### Car SoC steps
 
@@ -141,6 +155,9 @@ For example 0 % → 0.30, 30 % → 0.20, 80 % → -1.
 | SolarAndGrid, tonight 0.24, tomorrow night 0.15, car at 10 % with a step 0 % → 0.30 | 22 kW tonight until its next step |
 | Same night, guest car plugged in beside that car | Window tomorrow night only |
 | Car at 85 % with a step 80 % → -1, spot 0.02 | No 22 kW; surplus may run |
+| Deadline tomorrow 07:00 added at 10:00 | `waiting_for_prices`, no deadline window until tomorrow's prices are in |
+| Same, prices in: 0.25 at 22:45–00:15 and 01:45–04:15, else 0.29 | 22 kW in those two windows only |
+| Same, Force off | `force_off`, `frc=1` |
 | Car Complete, `nrg` 0 | Not offered leftover; keep after 60 s |
 | Surplus running, next slot's spot 0.30 (ceiling 0.25) | `frc=1` at the slot edge, no 6 A hold; back on at the first slot at or under 0.25 |
 
@@ -151,7 +168,7 @@ pip install -r requirements_test.txt
 pytest
 ```
 
-The core (`core/planner.py`, `core/engine.py`, `core/cars.py`) has no Home Assistant imports, so the tests, including 48 h Finnish year-round simulations, run without Home Assistant.
+The core (`core/planner.py`, `core/engine.py`, `core/cars.py`, `core/deadline_charge.py`) has no Home Assistant imports, so the tests, including 48 h Finnish year-round simulations, run without Home Assistant.
 
 ## Graphs
 
