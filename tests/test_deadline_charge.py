@@ -210,6 +210,17 @@ def test_a_large_slice_never_passes_the_max_and_needs_a_stretch_of_its_length():
     assert planned(attrs, deadline_charge_min_slice_h=4) == ([], "no_window")
 
 
+def test_a_two_hour_minimum_is_one_window_or_two_of_an_hour():
+    attrs = night(lambda h: -2 <= h < -1 or 3 <= h < 4)
+    two = {"deadline_charge_min_h": 2}
+    assert planned(night(), **two) == (["Thu 01:00-03:00"], "planned")
+    assert planned(attrs, **two) == (["Wed 22:00-23:00", "Thu 03:00-04:00"], "planned")
+    assert planned(attrs, **two, deadline_charge_min_slice_h=2) == (["Wed 21:00-23:00"], "planned")
+    assert planned(attrs, **two, deadline_charge_min_slice_h=3) == (["Wed 20:00-23:00"], "planned")
+    flex = {"window_flex_pct": 20, "window_flex_eur": 0.02}
+    assert planned(night(high=0.4), **two, **flex) == (["Thu 01:00-05:00"], "planned")
+
+
 def test_grows_to_the_max_within_the_flex_and_under_the_cap():
     def attrs(shoulder):
         return attrs_for(AFTERNOON, lambda h: 0.5, lambda h: 0.25 if 1 <= h < 5 else shoulder if h < 7 else 0.5)

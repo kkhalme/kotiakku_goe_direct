@@ -828,9 +828,9 @@ def _grow_blocks(slots: list[Slot], chosen: list[Slot], max_s: float, allowed: f
     picked = set(chosen)
     total = sum(slot[1] - slot[0] for slot in chosen)
     while True:
-        end = max((slot[0] for slot in picked), default=0.0)
+        last = max(picked)
         options = [
-            (slot[0] < end, slot[2], slot)
+            (slot < last, slot[2], slot)
             for k, slot in enumerate(slots)
             if slot not in picked
             and slot[2] <= allowed + PRICE_EPS
@@ -876,9 +876,9 @@ def deadline_charge_windows(
     Each deadline takes the cheapest ``deadline_charge_min_h`` under its own price ceiling,
     split into slices of at least ``deadline_charge_min_slice_h`` where each pause saves
     ``deadline_charge_min_pause_saving_pct``, then grows by the window flex up to
-    ``deadline_charge_max_h``. Nothing is planned until
-    prices are known up to the deadline. The range starts at fixed moments (charge-after
-    hour, request, arrival of the car or of the prices), so the windows do not slide.
+    ``deadline_charge_max_h``. Nothing is planned until prices are known up to the
+    deadline. The range starts at fixed moments (charge-after hour, request, arrival of
+    the car or of the prices), so the windows do not slide.
     """
     published = tomorrow_prices_ok(attrs)
     live = price_slots(attrs, now)

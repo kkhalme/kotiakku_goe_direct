@@ -137,9 +137,9 @@ class RoleSensor(HubEntity, SensorEntity):
         windows = plan = None
         if d:
             plan = self.snapshot.plans[self.serial]
-            trips, deadlines = plan.trip_windows, plan.deadline_charge_windows
             windows = [
-                {**window_attrs(w), "trip": w in trips, "deadline_charge": w in deadlines} for w in d.windows
+                {**window_attrs(w), "trip": w in plan.trip_windows, "deadline_charge": w in plan.deadline_charge_windows}
+                for w in d.windows
             ]
         mem = self.coordinator.memory.of(self.serial)
         car = self.snapshot and self.snapshot.cars.get(mem.parked_car)
