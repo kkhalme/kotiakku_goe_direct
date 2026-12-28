@@ -31,13 +31,14 @@ def pick(
     daily_eur=0.03,
     tomorrow_valid=True,
     slice_h=1,
+    seen=None,
 ):
     series = slots(prices, step=step)
     if blocked:
         series = [s for s in series if not any(s[0] < e and s[1] > b for b, e in blocked)]
     knobs = planner.WindowKnobs(min_h, max_h, ceiling, pct, eur, daily_h, daily_pct, daily_eur, slice_h=slice_h)
-    windows, _reason = planner.choose_windows(series, now, knobs, tomorrow_valid)
-    return windows
+    charges, _reason = planner.choose_charges(series, now, knobs, tomorrow_valid, seen)
+    return [window for charge in charges for window in charge]
 
 
 def hours(window):
@@ -331,7 +332,7 @@ def test_update_history_marks_when_a_new_epoch_is_first_seen():
     published = datetime(2026, 3, 16, 14, tzinfo=UTC)
     attrs = {"raw_today": day16, "raw_tomorrow": day17, "tomorrow_valid": True}
     days, seen, seen_ts = planner.update_history(attrs, published, days, seen, None)
-    assert seen_ts == published.timestamp() and set(days) == {"2026-03-15", "2026-03-16"}
+    assert seen_ts == published.timestamp() and set(days) == {"2026-03-15", "2026-03-16", "2026-03-17"}
     _days, _seen, later_ts = planner.update_history(attrs, published + timedelta(minutes=15), days, seen, None)
     assert later_ts == published.timestamp()
     assert planner.update_history(None, published, days, seen, None) == (days, seen, None)
@@ -347,12 +348,54 @@ def test_history_view_names_cached_days():
     assert view["days"] == [{"date": "2026-03-15", "kwh": 5.0, "slot_count": 96, "avg": pytest.approx(0.2)}]
 
 
+def test_history_view_leaves_out_a_published_tomorrow():
+    attrs = attrs_for(BASE, [0.1] * 96, (BASE + 86400, [0.2] * 96))
+    days, _seen, _ts = planner.update_history(attrs, NOW, {}, {}, None)
+    assert list(days) == ["2026-03-15", "2026-03-16"]
+    assert [day["date"] for day in planner.history_view(days, NOW)["days"]] == ["2026-03-15"]
+
+
+def test_new_epoch_keeps_the_rest_of_a_split_charge():
+    def day(*hours, low=0.05):
+        return [low if any(h <= i / 4 < h + 1 for h in hours) else 0.15 for i in range(96)]
+
+    history = planner.remember_day({}, NOW - timedelta(days=1), slots([0.15] * 96, base=BASE - 86400), None)
+    today = day(13.5, 16)
+    before = run_plan(attrs_for(BASE, today), history=history)
+    assert _spans(before.windows) == [(13.5 * 3600, 14.5 * 3600), (16 * 3600, 17 * 3600)]
+    seen = BASE + 14 * 3600
+    prices = attrs_for(BASE, today, (BASE + 86400, day(1, 2, low=0.02)))
+    after = run_plan(prices, now=datetime.fromtimestamp(seen, UTC), history=history, epoch_seen=seen)
+    assert _spans(after.windows) == [(25 * 3600, 27 * 3600), *_spans(before.windows)]
+    early = run_plan(prices, now=datetime.fromtimestamp(seen, UTC), history=history, epoch_seen=seen - 3600)
+    assert _spans(early.windows) == [(25 * 3600, 27 * 3600)]  # neither part had started
+
+
+def test_hours_before_the_prices_arrived_do_not_count_as_the_nights_charge():
+    prices = cheap_quarters(48, 104)  # 12:00 today and 02:00 tomorrow
+    flat = {"pct": 0, "eur": 0}
+    assert starts(pick(prices, **flat)) == [(48, 1), (104, 1)]
+    assert starts(pick(prices, seen=BASE + 11 * 3600, **flat)) == [(48, 1), (104, 1)]
+    assert starts(pick(prices, seen=BASE + 14 * 3600, **flat)) == [(48, 1), (100, 2)]
+    # A single hour that fits under the ceiling is all there is, and it is still ahead.
+    assert starts(pick(cheap_quarters(104, high=0.9), seen=BASE + 14 * 3600, **flat)) == [(104, 1)]
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "slice_h", "length"),
+    [(1.5, 1.5, 1, 2), (2.5, 2.5, 2.5, 3), (2, 2.5, 2.5, 3), (0.5, 0.75, 1, 1), (2, 5, 1, 5), (2, 2.5, 1, 2)],
+)
+def test_hourly_prices_round_the_hours_up_to_whole_slots(low, high, slice_h, length):
+    windows = pick([0.1] * 48, min_h=low, max_h=high, slice_h=slice_h, step=3600)
+    assert windows and all(hours(window) == length for window in windows)
+
+
 def test_new_epoch_keeps_only_the_window_already_running():
     running = (datetime(2026, 3, 16, 12, tzinfo=UTC).timestamp(), datetime(2026, 3, 16, 16, tzinfo=UTC).timestamp(), 0.05)
     later = (datetime(2026, 3, 16, 22, tzinfo=UTC).timestamp(), datetime(2026, 3, 17, 0, tzinfo=UTC).timestamp(), 0.04)
-    kept = planner.carry_windows([], [running, later], datetime(2026, 3, 16, 14, tzinfo=UTC).timestamp())
+    kept = planner.carry_windows([], [[running], [later]], datetime(2026, 3, 16, 14, tzinfo=UTC).timestamp())
     assert kept == [running]
-    assert planner.carry_windows([], [running], None) == []
+    assert planner.carry_windows([], [[running]], None) == []
 
 
 def test_non_list_price_attributes_are_ignored():
@@ -570,6 +613,16 @@ def test_daily_trip_takes_the_one_hour_that_fits_under_the_ceiling():
     for item in attrs["raw_tomorrow"][:4] + attrs["raw_tomorrow"][8:12]:
         item["value"] = 0.6
     assert _spans(run_plan(attrs).trip_windows) == [(100 * SLOT, 104 * SLOT)]
+
+
+def test_daily_trip_slice_longer_than_the_range_takes_the_range():
+    knobs = {"daily_trip_charge_after_h": 3, "charge_min_slice_h": 5}
+    short = _trip_prices(night=(110, 0.15))  # the whole range averages 0.20
+    assert _spans(run_plan(short, **knobs).trip_windows) == [(108 * SLOT, 124 * SLOT)]
+    assert run_plan(short, electricity_price_ceiling=0.19, **knobs).trip_windows == []
+    prices = _trip_prices(night=(108, 0.15), dawn=(116, 0.15))  # 03:00-07:00
+    knobs |= {"daily_trip_price_flex_pct": 0, "daily_trip_price_flex_eur": 0}
+    assert _spans(run_plan(prices, **knobs).trip_windows) == [(108 * SLOT, 124 * SLOT)]
 
 
 def test_daily_trip_needs_no_extra_window_when_one_already_ends_by_the_deadline():

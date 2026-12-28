@@ -329,7 +329,14 @@ def test_a_late_request_or_arrival_takes_the_time_left_from_the_next_slot():
     assert planned(today, now=late, charges=[charge(since=late)]) == (["Thu 04:15-07:00"], "partial")
     assert planned(today, now=late, plugged_at=late.timestamp()) == (["Thu 04:15-07:00"], "partial")
     last = BY - timedelta(minutes=50)
-    assert planned(today, now=last, charges=[charge(since=last)]) == ([], "no_window")
+    assert planned(today, now=last, charges=[charge(since=last)]) == (["Thu 06:15-07:00"], "partial")
+
+
+def test_a_slice_longer_than_the_time_left_takes_all_of_it():
+    late = {"plugged_at": BY.replace(hour=1, minute=30).timestamp(), "charge_min_slice_h": 6}
+    assert planned(night(high=0.25), **late) == (["Thu 01:30-07:00"], "planned")
+    late["plugged_at"] = BY.replace(hour=4).timestamp()
+    assert planned(night(high=0.25), **late) == (["Thu 04:00-07:00"], "partial")
 
 
 def test_two_deadlines_on_one_day_merge_and_two_nights_do_not():
@@ -383,17 +390,37 @@ def test_due_may_be_a_moment_a_date_or_nothing():
 
 def test_list_adds_once_in_order_and_removes_one_by_one():
     later = (BY + timedelta(days=1)).timestamp()
-    charges = deadline_charge.add([], later, MORNING, "Airport")
-    charges = deadline_charge.add(charges, BY.timestamp(), MORNING)
+    charges = deadline_charge.add([], later, MORNING.timestamp(), "Airport")
+    charges = deadline_charge.add(charges, BY.timestamp(), MORNING.timestamp())
     assert [c.name for c in charges] == ["Deadline charge", "Airport"]
-    again = deadline_charge.add(charges, later, AFTERNOON)
+    again = deadline_charge.add(charges, later, AFTERNOON.timestamp())
     assert again == charges
-    renamed = deadline_charge.add(charges, later, AFTERNOON, "Ferry")[1]
+    renamed = deadline_charge.add(charges, later, AFTERNOON.timestamp(), "Ferry")[1]
     assert (renamed.name, renamed.since) == ("Ferry", MORNING.timestamp())
     assert deadline_charge.remove(charges, [charges[1].uid]) == charges[:1]
     assert deadline_charge.pending(charges, BY) == charges[1:]
     assert deadline_charge.load([asdict(c) for c in charges]) == charges
     assert deadline_charge.load(None) == []
+
+
+def test_moving_a_deadline_keeps_a_charge_under_way():
+    now = BY.replace(hour=2, minute=5)
+    windows = [planner.Window(BY.replace(hour=1), BY.replace(hour=5), 0.25)]
+    ferry = DeadlineCharge((BY + timedelta(days=2)).timestamp(), MORNING.timestamp(), "Ferry")
+
+    def moved(by, windows=windows, name="Later"):
+        out = deadline_charge.move([charge(), ferry], charge().uid, by.timestamp(), now, name, windows)
+        assert len(out) == 2 and ferry in out
+        return next((c.by, c.since, c.name) for c in out if c is not ferry)
+
+    later, fits, early = BY.replace(minute=30), BY.replace(hour=5), BY.replace(hour=4, minute=45)
+    assert moved(later) == (later.timestamp(), MORNING.timestamp(), "Later")
+    assert moved(fits) == (fits.timestamp(), MORNING.timestamp(), "Later")
+    assert moved(early) == (early.timestamp(), now.timestamp(), "Later")  # planned again from now
+    assert moved(fits, windows=[])[1] == now.timestamp()
+    assert moved(BY, name="Renamed") == (BY.timestamp(), MORNING.timestamp(), "Renamed")
+    assert planned(night(), now, [DeadlineCharge(*moved(later))])[0] == ["Thu 01:00-05:00"]
+    assert deadline_charge.move([], "gone", later.timestamp(), now, "New", [])[0].since == now.timestamp()
 
 
 # Whole nights through the engine
@@ -409,7 +436,7 @@ class Trip(Garage):
 
     def ask(self, serial="A"):
         mem = self.memory.of(serial)
-        mem.deadline_charges = deadline_charge.add(mem.deadline_charges, BY.timestamp(), self.now)
+        mem.deadline_charges = deadline_charge.add(mem.deadline_charges, BY.timestamp(), self.now.timestamp())
         return self
 
     def until(self, end):
@@ -484,3 +511,19 @@ def test_losing_the_price_sensor_after_midnight_keeps_the_window():
     trip = Trip(POLICY_SOLAR_AND_GRID).ask().until(BY.replace(hour=2))
     trip.lost = True
     assert trip.until(BY).full == FOUR_HOURS
+
+
+@pytest.mark.parametrize("lost_at", [AFTERNOON + timedelta(hours=1), BY.replace(day=14, hour=23, minute=30)])
+def test_losing_the_price_sensor_before_midnight_keeps_the_night(lost_at):
+    trip = Trip(POLICY_SOLAR_AND_GRID).ask().until(lost_at)
+    trip.lost = True
+    assert trip.until(BY).full == FOUR_HOURS
+
+
+def test_losing_only_tomorrows_prices_keeps_the_night():
+    attrs = night()
+    now = BY.replace(day=14, hour=20)
+    days, _seen, _ts = planner.update_history(attrs, now, {}, {}, None)
+    tail = {**attrs, "raw_tomorrow": attrs["raw_tomorrow"][:4], "tomorrow_valid": False}
+    assert planned(tail, now, history=days) == (["Thu 01:00-05:00"], "planned")
+    assert planned(tail, now) == ([], "waiting_for_prices")

@@ -68,12 +68,15 @@ class DeadlineCharges(HubEntity, TodoListEntity):
         )
 
     async def _replace(self, uid: str | None, item: TodoItem) -> None:
-        """Set ``item``, dropping the entry ``uid`` when its deadline moved."""
+        """Add ``item``, or change the entry ``uid`` to it."""
         hub, now = self.coordinator, dt_util.now()
         by = deadline_charge.deadline_of(item.due, now, hub.settings)
         if by <= now.timestamp():
             raise ServiceValidationError("The deadline has already passed")
-        charges = deadline_charge.add(hub.deadline_charges(self.serial), by, now, item.summary)
-        if uid is not None and uid != str(round(by)):
-            charges = deadline_charge.remove(charges, [uid])
+        charges = hub.deadline_charges(self.serial)
+        if uid is None:
+            charges = deadline_charge.add(charges, by, now.timestamp(), item.summary)
+        else:
+            windows = self.snapshot.plans[self.serial].deadline_charge_windows if self.snapshot else []
+            charges = deadline_charge.move(charges, uid, by, now, item.summary, windows)
         await hub.async_set_deadline_charges(self.serial, charges)

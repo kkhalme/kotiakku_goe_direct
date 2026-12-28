@@ -33,7 +33,7 @@ class AddNextMorning(DeadlineButton):
 
     async def async_press(self) -> None:
         hub, now = self.coordinator, dt_util.now()
-        charges = deadline_charge.add(hub.deadline_charges(self.serial), next_morning(now, hub.settings), now)
+        charges = deadline_charge.add(hub.deadline_charges(self.serial), next_morning(now, hub.settings), now.timestamp())
         await hub.async_set_deadline_charges(self.serial, charges)
 
 

@@ -146,8 +146,18 @@ def tomorrow_prices_ok(attrs: Mapping | None) -> bool:
     return flag is True or str(flag).lower() in ("on", "true")
 
 
-def remember_day(days: dict | None, now: datetime, live: list[Slot], today_kwh: float | None, periods=None) -> dict:
-    """Cache today's spot slots, solar kWh and forecast periods. Empty curves do not erase a day."""
+def remember_day(
+    days: dict | None,
+    now: datetime,
+    live: list[Slot],
+    today_kwh: float | None,
+    periods=None,
+    tomorrow_valid: bool = False,
+) -> dict:
+    """Cache today's spot slots, solar kWh and forecast periods, and the slots of a published tomorrow.
+
+    Empty curves do not erase a day.
+    """
     start, end = _day_bounds(now, 0)
     oldest = day_start(now, -PAST_DAYS).timestamp()
     out = {
@@ -168,6 +178,10 @@ def remember_day(days: dict | None, now: datetime, live: list[Slot], today_kwh: 
         if kept:
             entry["periods"] = kept
         out[key] = entry
+    tomorrow = _on_day(live, *_day_bounds(now, 1)) if tomorrow_valid else []
+    if tomorrow:
+        first = day_start(now, 1)
+        out[first.date().isoformat()] = {"start": first.timestamp(), "slots": tomorrow, "kwh": None}
     return out
 
 
@@ -261,7 +275,7 @@ def update_history(
         return dict(days or {}), dict(seen or {}), None
     valid = tomorrow_prices_ok(attrs)
     live = price_slots(attrs, now)
-    days = remember_day(days, now, live, today_kwh, periods)
+    days = remember_day(days, now, live, today_kwh, periods, valid)
     slots, offset = epoch_curve(live, now, days, valid)
     seen, seen_ts = note_epoch(seen, epoch_day(slots, now, offset, valid), now)
     return days, seen, seen_ts
@@ -275,7 +289,7 @@ def history_view(days: dict | None, now: datetime) -> dict:
     for key, entry in sorted((days or {}).items()):
         slots = _rows(entry.get("slots"))
         start = entry.get("start")
-        if start is None or not slots:
+        if start is None or not slots or start > starts[0] + TS_EPS_S:
             continue
         avg = weighted_avg(slots)
         view["days"].append({"date": key, "kwh": entry.get("kwh"), "slot_count": len(slots), "avg": avg})
@@ -295,13 +309,17 @@ def history_view(days: dict | None, now: datetime) -> dict:
     return view
 
 
-def carry_windows(windows, previous, seen_ts: float | None):
-    """Previous-epoch windows that were already running when this epoch was first seen."""
+def carry_windows(windows, charges, seen_ts: float | None):
+    """What was left of the previous epoch's ``charges`` that had started when this epoch was first seen.
+
+    A charge is a list of windows. Its later ones are kept too, or a pause would cut it short.
+    """
     if seen_ts is None:
         return []
     out = []
-    for window in previous:
-        if not window[0] <= seen_ts < window[1]:
+    started = [charge for charge in charges if any(window[0] <= seen_ts for window in charge)]
+    for window in (window for charge in started for window in charge):
+        if window[1] <= seen_ts:
             continue
         covered = any(
             c[0] <= window[0] + TS_EPS_S and c[1] >= window[1] - TS_EPS_S for c in list(windows) + out
@@ -593,8 +611,14 @@ def cheapest_runs(
 
 
 def pick(slots: list[Slot], knobs: WindowKnobs, walls: tuple[float, ...] = ()) -> list[Slot]:
-    """The cheapest minimum of charging, or as much as fits, in windows of at least the min slice."""
-    return cheapest_runs(slots, knobs.min_s, knobs.max_s, knobs.slice_s, knobs.ceiling, knobs.min_saving, walls)
+    """The cheapest minimum of charging, or as much as fits, in windows of at least the min slice.
+
+    With long price slots the last slot needed for the minimum or the slice may pass the maximum.
+    """
+    step = max((slot[1] - slot[0] for slot in slots), default=1.0)
+    needed = math.ceil((max(knobs.min_s, knobs.slice_s) - EPS_S) / step) * step
+    most = max(knobs.max_s, needed)
+    return cheapest_runs(slots, knobs.min_s, most, knobs.slice_s, knobs.ceiling, knobs.min_saving, walls)
 
 
 def _length(slots: list[Slot]) -> float:
@@ -637,7 +661,8 @@ def grow(slots: list[Slot], chosen: list[Slot], knobs: WindowKnobs, later_first:
 def charge_before(slots: list[Slot], start: float, end: float, knobs: WindowKnobs) -> tuple[list[Slot], bool]:
     """The slots to charge in between ``start`` and ``end``, and whether they reach the minimum."""
     usable = [slot for slot in slots if slot[0] >= start - TS_EPS_S and slot[1] <= end + EPS_S]
-    chosen = pick(usable, knobs)
+    # When less time than the slice is left, all of it is one window.
+    chosen = pick(usable, replace(knobs, slice_h=min(knobs.slice_h, _length(usable) / 3600.0)))
     return grow(usable, chosen, knobs, later_first=True), _length(chosen) + EPS_S >= knobs.min_s
 
 
@@ -687,8 +712,13 @@ def trip_windows(slots, now, windows, knobs: WindowKnobs, tomorrow_valid: bool, 
     return joined(charge_before(slots, lo, deadline, knobs)[0])
 
 
-def choose_windows(slots: list[Slot], now: datetime, knobs: WindowKnobs, tomorrow_valid: bool):
-    """(start_ts, end_ts, avg) windows and a reason code.
+def choose_charges(
+    slots: list[Slot], now: datetime, knobs: WindowKnobs, tomorrow_valid: bool, seen: float | None = None
+) -> tuple[list[list[Slot]], str]:
+    """Up to two charges, each a list of (start_ts, end_ts, avg) windows, and a reason code.
+
+    The second is planned inside tomorrow when the first misses the coming night, or when too
+    little of it was left at ``seen``, the arrival of the prices.
 
     A pause never passes noon. The two days searched hold more than one night, and a charge
     split over two of them would leave the car short on both.
@@ -709,11 +739,14 @@ def choose_windows(slots: list[Slot], now: datetime, knobs: WindowKnobs, tomorro
         limit = avg + _allowance(avg, knobs.daily_pct, knobs.daily_eur) + PRICE_EPS
         if early and _length(early) + EPS_S >= min(_length(chosen), knobs.min_s) and weighted_avg(early) <= limit:
             chosen = early
-    windows = joined(grow(slots, chosen, knobs))
-    if tomorrow_valid and not any(start < day_after and end > today_22 for start, end, _avg in windows):
-        follow = pick([s for s in slots if tomorrow - TS_EPS_S <= s[0] < day_after], knobs, noons)
-        windows += joined(grow(slots, follow, knobs))
-    return windows, "planned"
+    charge = grow(slots, chosen, knobs)
+    overnight = any(s[0] < day_after and s[1] > today_22 for s in charge)
+    ahead = _length([s for s in charge if seen is None or s[0] >= seen - TS_EPS_S])
+    follow = []
+    if tomorrow_valid and not (overnight and ahead + EPS_S >= min(_length(charge), knobs.min_s)):
+        follow = grow(slots, pick([s for s in slots if tomorrow - TS_EPS_S <= s[0] < day_after], knobs, noons), knobs)
+        charge = [s for s in charge if s not in follow]
+    return [joined(part) for part in (charge, follow) if part], "planned"
 
 
 def joined(slots: Iterable[Slot]) -> list[Slot]:
@@ -779,18 +812,21 @@ def plan(
         windows, reason = [], "no_source"
     else:
         search, anchor, valid = epoch_at(offset)
-        windows, reason = choose_windows(search, anchor, knobs, valid)
+        charges, reason = choose_charges(search, anchor, knobs, valid, epoch_seen)
+        windows = [window for charge in charges for window in charge]
         previous_trips = []
         if epoch_seen is not None:
             earlier, earlier_anchor, earlier_valid = epoch_at(offset - 1)
-            previous, _reason = choose_windows(earlier, earlier_anchor, knobs, earlier_valid)
-            previous_trips = trip_windows(earlier, earlier_anchor, previous, knobs, earlier_valid)
+            # Prices arrive at about the same time every day.
+            previous, _reason = choose_charges(earlier, earlier_anchor, knobs, earlier_valid, epoch_seen - DAY_S)
+            flat = [window for charge in previous for window in charge]
+            previous_trips = trip_windows(earlier, earlier_anchor, flat, knobs, earlier_valid)
             carried = carry_windows(windows, previous, epoch_seen)
             if carried and not windows:
                 reason = "planned"
-            windows = list(windows) + carried
+            windows += carried
         trips = trip_windows(search, anchor, windows, knobs, valid, epoch_seen)
-        trips += carry_windows(list(windows) + trips, previous_trips, epoch_seen)
+        trips += carry_windows(windows + trips, [previous_trips], epoch_seen)
     priced_out = priced_out_spans(slots, float(settings.surplus_charging_price_ceiling))
     epoch_ts = None if attrs is None else epoch_day(slots, now, offset, published)
     usable_end = usable_solar_end(forecast, now, limit)
@@ -883,9 +919,14 @@ def deadline_charge_windows(
     """
     published = tomorrow_prices_ok(attrs)
     live = price_slots(attrs, now)
+    cached = _cached_days(history)
     if not _on_day(live, *_day_bounds(now, 0)):
-        today = _cached_day(_cached_days(history), day_start(now).timestamp())
+        today = _cached_day(cached, day_start(now).timestamp())
         live = sorted(live + (today.slots if today else []))
+    tomorrow = None if published else _cached_day(cached, day_start(now, 1).timestamp())
+    if tomorrow is not None:  # published earlier, then lost with the price sensor
+        live = [slot for slot in live if slot[0] < tomorrow.start - TS_EPS_S] + tomorrow.slots
+        published = True
     slots, _offset = epoch_curve(live, now, history, published)
     min_h, max_h = _hour_limits(settings.deadline_charge_min_h, settings.deadline_charge_max_h)
     ceiling = float(settings.deadline_charge_price_ceiling)
