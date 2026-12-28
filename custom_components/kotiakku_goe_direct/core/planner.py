@@ -33,6 +33,8 @@ SAMPLE_S = 900
 HALF_HOUR_S = 1800
 DAY_S = 86400
 PAST_DAYS = 2
+LAST_HOUR_NEED = 0.5
+"""Assumed chance that a deadline charge still runs at its max. Plans barely depend on the exact value."""
 
 Slot = tuple[float, float, float]
 
@@ -756,18 +758,24 @@ def _touching(a: Slot, b: Slot) -> bool:
     return abs(b[0] - a[1]) <= GAP_S
 
 
-def cheapest_blocks(slots: list[Slot], target_s: float, max_s: float, block_s: float) -> list[Slot]:
-    """The cheapest slots adding up to ``target_s``, in unbroken runs of at least ``block_s``.
+def _need(charged_s: float, max_s: float) -> float:
+    """How likely charge is still wanted after ``charged_s``: 1 at first, down to ``LAST_HOUR_NEED`` at ``max_s``."""
+    return 1 - (1 - LAST_HOUR_NEED) * charged_s / max_s
 
-    Whole runs may pass the target, never ``max_s``. Takes as much time as fits when the target
-    does not. Equal cost prefers fewer runs, then an earlier end.
-    """
-    # (total time, length of the open run capped at block_s) -> (cost, runs, last slot index, chosen slots).
+
+def _best_blocks(
+    slots: list[Slot], target_s: float, max_s: float, block_s: float, pause_cost: float | None
+) -> tuple[float, list[Slot]]:
+    """The expected cost and slots of the best plan. ``pause_cost`` ``None`` takes the fewest runs first."""
+    # (total time, length of the open run capped at block_s) -> (rank, last slot index, cost, runs, chosen slots).
     # The chosen slots are a linked list, so states share their history.
-    states: dict[tuple[float, float], tuple] = {(0.0, 0.0): (0.0, 0, -1, None)}
+    states: dict[tuple[float, float], tuple] = {(0.0, 0.0): ((0.0, 0), -1, 0.0, 0, None)}
 
     def closed(run: float) -> bool:
         return run == 0 or run + EPS_S >= block_s
+
+    def rank(cost: float, runs: int) -> tuple:
+        return (runs, cost) if pause_cost is None else (round(cost + pause_cost * runs, 9), runs)
 
     for k, slot in enumerate(slots):
         duration = slot[1] - slot[0]
@@ -775,7 +783,7 @@ def cheapest_blocks(slots: list[Slot], target_s: float, max_s: float, block_s: f
         following: dict[tuple[float, float], tuple] = {}
 
         def offer(key, value) -> None:
-            if key not in following or value[:3] < following[key][:3]:
+            if key not in following or value[:2] < following[key][:2]:
                 following[key] = value
 
         for (total, run), value in states.items():
@@ -786,29 +794,51 @@ def cheapest_blocks(slots: list[Slot], target_s: float, max_s: float, block_s: f
             elif broken:
                 continue
             if total + duration <= max_s + EPS_S and (total + EPS_S < target_s or not closed(run)):
-                cost, runs, _last, chosen = value
-                cost = round(cost + slot[2] * duration / 3600.0, 9)
+                _rank, _last, cost, runs, chosen = value
+                cost = round(cost + slot[2] * duration / 3600.0 * _need(total + duration / 2, max_s), 9)
+                runs += run == 0
                 offer(
                     (total + duration, min(block_s, run + duration)),
-                    (cost, runs + (run == 0), k, (chosen, slot)),
+                    (rank(cost, runs), k, cost, runs, (chosen, slot)),
                 )
         states = following
     done = [(-min(total, target_s), *value) for (total, run), value in states.items() if closed(run)]
-    chosen = min(done, key=lambda item: item[:4])[4]
+    _time, _rank, _last, cost, _runs, chosen = min(done, key=lambda item: item[:3])
     out = []
     while chosen is not None:
         chosen, slot = chosen
         out.append(slot)
-    return out[::-1]
+    return cost, out[::-1]
+
+
+def cheapest_blocks(
+    slots: list[Slot], target_s: float, max_s: float, block_s: float, min_saving: float = 0.0
+) -> list[Slot]:
+    """The cheapest slots adding up to ``target_s``, in unbroken runs of at least ``block_s``.
+
+    Whole runs may pass the target, never ``max_s``. Takes as much time as fits when the target
+    does not. The car may be full early, so later charge weighs less (``_need``), which puts
+    the cheap slots first. A pause must save ``min_saving`` of the cost of the plan with the
+    fewest pauses. Equal cost prefers fewer runs, then an earlier end.
+    """
+    pause_cost = 0.0
+    if min_saving > 0:
+        pause_cost = min_saving * abs(_best_blocks(slots, target_s, max_s, block_s, None)[0])
+    return _best_blocks(slots, target_s, max_s, block_s, pause_cost)[1]
 
 
 def _grow_blocks(slots: list[Slot], chosen: list[Slot], max_s: float, allowed: float) -> list[Slot]:
-    """Extend the chosen runs one neighbouring slot at a time, cheapest first, up to ``max_s`` in total."""
+    """Extend the chosen runs one neighbouring slot at a time, up to ``max_s`` in total.
+
+    After the last run first, where a slot costs nothing when the car is already full. An
+    earlier slot would put dearer charge ahead of the cheap one. Cheapest first within each.
+    """
     picked = set(chosen)
     total = sum(slot[1] - slot[0] for slot in chosen)
     while True:
+        end = max((slot[0] for slot in picked), default=0.0)
         options = [
-            (slot[2], slot)
+            (slot[0] < end, slot[2], slot)
             for k, slot in enumerate(slots)
             if slot not in picked
             and slot[2] <= allowed + PRICE_EPS
@@ -820,7 +850,7 @@ def _grow_blocks(slots: list[Slot], chosen: list[Slot], max_s: float, allowed: f
         ]
         if not options:
             return sorted(picked)
-        slot = min(options)[1]
+        slot = min(options)[2]
         picked.add(slot)
         total += slot[1] - slot[0]
 
@@ -852,8 +882,9 @@ def deadline_charge_windows(
     """Windows for all ``charges`` and the status of the earliest one.
 
     Each deadline takes the cheapest ``deadline_charge_min_h`` under its own price ceiling,
-    split into slices of at least ``deadline_charge_min_slice_h`` where that is cheaper, then
-    grows by the window flex up to ``deadline_charge_max_h``. Nothing is planned until
+    split into slices of at least ``deadline_charge_min_slice_h`` where each pause saves
+    ``deadline_charge_min_pause_saving_pct``, then grows by the window flex up to
+    ``deadline_charge_max_h``. Nothing is planned until
     prices are known up to the deadline. The range starts at fixed moments (charge-after
     hour, request, arrival of the car or of the prices), so the windows do not slide.
     """
@@ -866,6 +897,7 @@ def deadline_charge_windows(
     min_h, max_h = _hour_limits(settings.deadline_charge_min_h, settings.deadline_charge_max_h)
     min_s, max_s = min_h * 3600.0, max_h * 3600.0
     slice_s = min(max_s, max(0.25, float(settings.deadline_charge_min_slice_h)) * 3600.0)
+    min_saving = max(float(settings.deadline_charge_min_pause_saving_pct), 0.0) / 100.0
     flex_pct, flex_eur = max(float(settings.window_flex_pct), 0.0), max(float(settings.window_flex_eur), 0.0)
     ceiling = float(settings.deadline_charge_price_ceiling)
     picked: set[Slot] = set()
@@ -887,7 +919,7 @@ def deadline_charge_windows(
             for slot in slots
             if slot[0] >= start - TS_EPS_S and slot[1] <= charge.by + EPS_S and slot[2] <= ceiling + PRICE_EPS
         ]
-        chosen = cheapest_blocks(usable, min_s, max_s, slice_s)
+        chosen = cheapest_blocks(usable, min_s, max_s, slice_s, min_saving)
         if not chosen:
             statuses.append(DEADLINE_NO_WINDOW)
             continue
