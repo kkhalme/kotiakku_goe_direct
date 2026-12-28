@@ -30,11 +30,12 @@ def pick(
     daily_pct=5,
     daily_eur=0.03,
     tomorrow_valid=True,
+    slice_h=1,
 ):
     series = slots(prices, step=step)
     if blocked:
         series = [s for s in series if not any(s[0] < e and s[1] > b for b, e in blocked)]
-    knobs = planner.WindowKnobs(min_h, max_h, ceiling, pct, eur, daily_h, daily_pct, daily_eur)
+    knobs = planner.WindowKnobs(min_h, max_h, ceiling, pct, eur, daily_h, daily_pct, daily_eur, slice_h=slice_h)
     windows, _reason = planner.choose_windows(series, now, knobs, tomorrow_valid)
     return windows
 
@@ -78,7 +79,7 @@ def run_plan(attrs, now=NOW, today_kwh=None, tomorrow_kwh=None, history=None, ep
 
 def two_hours(series):
     """(first slot index, slots) of the cheapest 2 h window at any price."""
-    chosen = planner.cheapest_window(series, planner.WindowKnobs(min_h=2, ceiling=1))
+    chosen = planner.cheapest_runs(series, 7200, 5 * 3600, 7200)
     return series.index(chosen[0]), chosen
 
 
@@ -117,6 +118,45 @@ def test_deep_valley_stays_short():
 def test_one_window_even_with_two_nights():
     windows = pick([0.04] * 12 + [0.25] * 48 + [0.01] * 12, daily_pct=0, daily_eur=0)
     assert len(windows) == 1 and windows[0][0] == BASE + 60 * SLOT
+
+
+def cheap_quarters(*starts, low=0.05, high=0.15):
+    """Two days at ``high`` with an hour at ``low`` from each start slot."""
+    prices = [high] * 192
+    for start in starts:
+        prices[start : start + 4] = [low] * 4
+    return prices
+
+
+def starts(windows):
+    return [((w[0] - BASE) / SLOT, hours(w)) for w in windows]
+
+
+def test_a_normal_window_splits_and_the_min_slice_controls_it():
+    night = cheap_quarters(92, 104)  # 23:00 and 02:00
+    assert starts(pick(night, pct=0, eur=0)) == [(92, 1), (104, 1)]
+    assert starts(pick(night, pct=0, eur=0, slice_h=1.25)) == [(91, 1.25), (103, 1.25)]  # 2.5 h for less than 2 h
+    assert starts(pick(night, pct=0, eur=0, slice_h=2)) == [(88, 2)]
+    assert starts(pick(night, pct=0, eur=0, slice_h=9)) == [(88, 5)]
+
+
+def test_a_pause_never_passes_noon():
+    assert starts(pick(cheap_quarters(8, 104), pct=0, eur=0)) == [(4, 2), (100, 2)]  # this night and the next
+    assert starts(pick(cheap_quarters(104, 184), pct=0, eur=0)) == [(100, 2)]
+    across = cheap_quarters(140, 144)  # 11:00–13:00 tomorrow is one window
+    assert starts(pick(across, pct=0, eur=0, daily_pct=0, daily_eur=0)) == [(140, 2)]
+
+
+def test_a_split_window_grows_around_its_cheap_hours_up_to_the_max():
+    prices = cheap_quarters(92, 104, high=0.3)
+    prices[91] = prices[96] = prices[108] = 0.06
+    assert starts(pick(prices)) == [(91, 1.5), (104, 1.25)]
+    assert starts(pick([0.05] * 192)) == [(0, 5), (84, 5)]
+
+
+def test_a_normal_window_charges_what_fits_under_the_ceiling():
+    assert starts(pick(cheap_quarters(104, high=0.9))) == [(104, 1)]
+    assert pick([0.9] * 192) == []
 
 
 def test_ceiling_abort_and_hard_no():

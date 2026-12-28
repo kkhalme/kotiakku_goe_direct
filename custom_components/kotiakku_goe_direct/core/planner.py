@@ -11,6 +11,7 @@ import math
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
+from functools import lru_cache
 from typing import NamedTuple
 
 from .model import (
@@ -494,10 +495,20 @@ def _touching(a: Slot, b: Slot) -> bool:
     return b[0] - a[1] <= GAP_S
 
 
+@lru_cache(maxsize=256)
 def _best_runs(
-    slots: list[Slot], target_s: float, max_s: float, run_s: float, ceiling: float, pause_cost: float | None
-) -> tuple[float, list[Slot]]:
-    """The cost and slots of the best plan. ``pause_cost`` ``None`` takes the fewest runs first."""
+    slots: tuple[Slot, ...],
+    target_s: float,
+    max_s: float,
+    run_s: float,
+    ceiling: float,
+    walls: tuple[float, ...],
+    pause_cost: float | None,
+) -> tuple[float, tuple[Slot, ...]]:
+    """The cost and slots of the best plan. ``pause_cost`` ``None`` takes the fewest runs first.
+
+    Cached: the hub plans on every refresh, mostly with the same prices and knobs.
+    """
 
     def rank(cost: float, runs: int) -> tuple:
         return (runs, cost) if pause_cost is None else (round(cost + pause_cost * runs, 9), runs)
@@ -509,12 +520,19 @@ def _best_runs(
     # A new run starts after a pause: past the next slot, unless a gap in the slots is the pause.
     n = len(slots)
     resume = [j + 2 if j + 1 < n and _touching(slots[j], slots[j + 1]) else j + 1 for j in range(n)]
+    stretch = [sum(slot[0] >= wall - TS_EPS_S for wall in walls) for slot in slots]
     # Total time -> (rank, end index, cost, runs, chosen index ranges as a linked list).
+    # ``best`` holds the plans a run starting at ``i`` may continue, ``done`` all of them.
     best: dict[float, tuple] = {0.0: ((0.0, 0), 0, 0.0, 0, None)}
+    done = dict(best)
     ending: list[dict[float, tuple]] = [{} for _ in range(n + 1)]
     for i in range(n + 1):
+        if 0 < i < n and stretch[i] != stretch[i - 1]:
+            best = {0.0: best[0.0]}
         for total, plan in ending[i].items():
-            offer(best, total, plan)
+            offer(done, total, plan)
+            if i < n and stretch[plan[1] - 1] == stretch[i]:
+                offer(best, total, plan)
         length = spent = 0.0
         tail, tail_length, tail_spent = i, 0.0, 0.0  # the shortest stretch of ``run_s`` that ends at ``j``
         for j in range(i, n):
@@ -542,9 +560,9 @@ def _best_runs(
                     offer(ending[min(resume[j], n)], total + length, plan)
             if length + EPS_S >= target_s:
                 break
-    total = min(best, key=lambda total: (-min(total, target_s), *best[total][:2]))
-    _rank, _end, cost, _runs, chosen = best[total]
-    out: list[Slot] = []
+    total = min(done, key=lambda total: (-min(total, target_s), *done[total][:2]))
+    _rank, _end, cost, _runs, chosen = done[total]
+    out: tuple[Slot, ...] = ()
     while chosen is not None:
         chosen, i, j = chosen
         out = slots[i:j] + out
@@ -558,23 +576,29 @@ def cheapest_runs(
     run_s: float,
     ceiling: float = math.inf,
     min_saving: float = 0.0,
+    walls: tuple[float, ...] = (),
 ) -> list[Slot]:
     """The cheapest slots adding up to ``target_s``, in unbroken runs of at least ``run_s``.
 
     Every stretch of ``run_s`` averages at or under ``ceiling``. Whole runs may pass the target, never ``max_s``.
     Takes as much time as fits when the target does not. A pause must save ``min_saving`` of
-    the cost of the plan with the fewest pauses. Equal cost prefers fewer runs, then an
-    earlier end.
+    the cost of the plan with the fewest pauses, and never passes one of the ``walls``
+    (timestamps). Equal cost prefers fewer runs, then an earlier end.
     """
+    limits = tuple(slots), target_s, max_s, run_s, ceiling, walls
     pause_cost = 0.0
     if min_saving > 0 and run_s < target_s:
-        pause_cost = min_saving * abs(_best_runs(slots, target_s, max_s, run_s, ceiling, None)[0])
-    return _best_runs(slots, target_s, max_s, run_s, ceiling, pause_cost)[1]
+        pause_cost = min_saving * abs(_best_runs(*limits, None)[0])
+    return list(_best_runs(*limits, pause_cost)[1])
 
 
-def cheapest_window(slots: list[Slot], knobs: WindowKnobs) -> list[Slot]:
-    """The cheapest unbroken run of at least the minimum, when its average is under the ceiling."""
-    return cheapest_runs(slots, knobs.min_s, math.inf, knobs.min_s, knobs.ceiling)
+def pick(slots: list[Slot], knobs: WindowKnobs, walls: tuple[float, ...] = ()) -> list[Slot]:
+    """The cheapest minimum of charging, or as much as fits, in windows of at least the min slice."""
+    return cheapest_runs(slots, knobs.min_s, knobs.max_s, knobs.slice_s, knobs.ceiling, knobs.min_saving, walls)
+
+
+def _length(slots: list[Slot]) -> float:
+    return sum(slot[1] - slot[0] for slot in slots)
 
 
 def grow(slots: list[Slot], chosen: list[Slot], knobs: WindowKnobs, later_first: bool = False) -> list[Slot]:
@@ -584,12 +608,12 @@ def grow(slots: list[Slot], chosen: list[Slot], knobs: WindowKnobs, later_first:
     of the chosen average. ``later_first`` extends after the last run before anything else:
     ahead of a deadline those slots cost nothing when the car is already full.
     """
-    if knobs.flex_pct <= 0 and knobs.flex_eur <= 0:
+    if not chosen or (knobs.flex_pct <= 0 and knobs.flex_eur <= 0):
         return chosen
     avg = weighted_avg(chosen)
     allowed = min(knobs.ceiling, avg + _allowance(avg, knobs.flex_pct, knobs.flex_eur))
     picked = set(chosen)
-    total = sum(slot[1] - slot[0] for slot in chosen)
+    total = _length(chosen)
     while True:
         last = max(picked)
         options = [
@@ -611,16 +635,10 @@ def grow(slots: list[Slot], chosen: list[Slot], knobs: WindowKnobs, later_first:
 
 
 def charge_before(slots: list[Slot], start: float, end: float, knobs: WindowKnobs) -> tuple[list[Slot], bool]:
-    """The slots to charge in between ``start`` and ``end``, and whether they reach the minimum.
-
-    May pause between windows of at least the min slice, and takes what fits when the minimum does not.
-    """
+    """The slots to charge in between ``start`` and ``end``, and whether they reach the minimum."""
     usable = [slot for slot in slots if slot[0] >= start - TS_EPS_S and slot[1] <= end + EPS_S]
-    chosen = cheapest_runs(usable, knobs.min_s, knobs.max_s, knobs.slice_s, knobs.ceiling, knobs.min_saving)
-    if not chosen:
-        return [], False
-    enough = sum(slot[1] - slot[0] for slot in chosen) + EPS_S >= knobs.min_s
-    return grow(usable, chosen, knobs, later_first=True), enough
+    chosen = pick(usable, knobs)
+    return grow(usable, chosen, knobs, later_first=True), _length(chosen) + EPS_S >= knobs.min_s
 
 
 def _daily_deadline(day: datetime, hours: float) -> float:
@@ -669,33 +687,32 @@ def trip_windows(slots, now, windows, knobs: WindowKnobs, tomorrow_valid: bool, 
     return joined(charge_before(slots, lo, deadline, knobs)[0])
 
 
-def _prefer_daily_trip(slots: list[Slot], cheapest: list[Slot], knobs: WindowKnobs, deadline: float) -> list[Slot]:
-    """Cheapest min window ending by ``deadline``, when it is within the looser price allowance."""
-    if knobs.daily_pct <= 0 and knobs.daily_eur <= 0:
-        return cheapest
-    early = cheapest_window([s for s in slots if s[1] <= deadline + EPS_S], knobs)
-    avg = weighted_avg(cheapest)
-    if early and weighted_avg(early) <= avg + _allowance(avg, knobs.daily_pct, knobs.daily_eur) + PRICE_EPS:
-        return early
-    return cheapest
-
-
 def choose_windows(slots: list[Slot], now: datetime, knobs: WindowKnobs, tomorrow_valid: bool):
-    """Up to two (start_ts, end_ts, avg) windows and a reason code."""
+    """(start_ts, end_ts, avg) windows and a reason code.
+
+    A pause never passes noon. The two days searched hold more than one night, and a charge
+    split over two of them would leave the car short on both.
+    """
     if not slots:
         return [], "no_slots"
-    cheapest = cheapest_window(slots, knobs)
-    if not cheapest:
+    noons = tuple(day_start(now, offset).replace(hour=12).timestamp() for offset in (0, 1))
+    chosen = pick(slots, knobs, noons)
+    if not chosen:
         return [], "no_window"
     today_22 = day_start(now, 0).replace(hour=22).timestamp()
     tomorrow, day_after = _day_bounds(now, 1)
-    deadline = _daily_deadline(_trip_day(now, tomorrow_valid), knobs.daily_h)
-    windows = joined(grow(slots, _prefer_daily_trip(slots, cheapest, knobs, deadline), knobs))
-    first = windows[0]
-    if tomorrow_valid and not (first[0] < day_after and first[1] > today_22):
-        follow = cheapest_window([s for s in slots if tomorrow - TS_EPS_S <= s[0] < day_after], knobs)
-        if follow:
-            windows += joined(grow(slots, follow, knobs))
+    if knobs.daily_pct > 0 or knobs.daily_eur > 0:
+        # As much charge ending by the daily-trip deadline, when it is within the looser price allowance.
+        deadline = _daily_deadline(_trip_day(now, tomorrow_valid), knobs.daily_h)
+        early = pick([s for s in slots if s[1] <= deadline + EPS_S], knobs, noons)
+        avg = weighted_avg(chosen)
+        limit = avg + _allowance(avg, knobs.daily_pct, knobs.daily_eur) + PRICE_EPS
+        if early and _length(early) + EPS_S >= min(_length(chosen), knobs.min_s) and weighted_avg(early) <= limit:
+            chosen = early
+    windows = joined(grow(slots, chosen, knobs))
+    if tomorrow_valid and not any(start < day_after and end > today_22 for start, end, _avg in windows):
+        follow = pick([s for s in slots if tomorrow - TS_EPS_S <= s[0] < day_after], knobs, noons)
+        windows += joined(grow(slots, follow, knobs))
     return windows, "planned"
 
 

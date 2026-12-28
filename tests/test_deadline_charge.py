@@ -63,12 +63,14 @@ def under(slots, length, ceiling):
     return all(planner.weighted_avg(part) <= ceiling + 1e-9 for part in stretches(slots, length))
 
 
-def brute_force(slots, target, most, block, saving, ceiling):
+def brute_force(slots, target, most, block, saving, ceiling, walls):
     """Best (time up to the target, cost with pauses) over every subset of ``slots``."""
     plans = []
     for keep in itertools.product((False, True), repeat=len(slots)):
         chosen = [s for s, k in zip(slots, keep) if k]
         spans = planner.joined(chosen)
+        if any(a[1] <= wall <= b[0] for a, b in itertools.pairwise(spans) for wall in walls):
+            continue
         if total(chosen) <= most and all(e - s >= block for s, e, _ in spans) and under(chosen, block, ceiling):
             plans.append((-min(total(chosen), target), len(spans), cost_of(chosen)))
     longest = min(plans)[0]
@@ -82,18 +84,19 @@ def brute_force(slots, target, most, block, saving, ceiling):
     [(8, 8, 4), (8, 12, 4), (8, 8, 1), (7, 9, 2), (7, 9, 5), (7, 10, 5), (4, 8, 6), (6, 6, 6)],
 )
 @pytest.mark.parametrize("ceiling", [1, 0.12, 0.06])
-@pytest.mark.parametrize(("seed", "saving"), [(0, 0), (1, 0.05), (2, 0.3)])
+@pytest.mark.parametrize(("seed", "saving"), [(0, 0), (1, 0.05), (2, 0.3), (3, 0.05)])
 def test_cheapest_runs_matches_brute_force(seed, saving, ceiling, target, most, block):
     rng = random.Random(f"{seed} {target} {most} {block}")
     # A negative price would make the brute force pass the target for profit.
     lowest = -0.02 if most == target else 0.02
     slots = quarter_slots([rng.choice([lowest, 0.01, 0.05, 0.1, 0.2, 0.3]) for _ in range(12)])
-    if seed == 0:
+    if seed in (0, 3):
         del slots[rng.randrange(3, 9)]
+    walls = (6 * Q,) if seed >= 2 else ()
     limits = target * Q, most * Q, block * Q
-    chosen = planner.cheapest_runs(slots, *limits, ceiling, saving)
-    longest, best = brute_force(slots, *limits, saving, ceiling)
-    fewest = planner.cheapest_runs(slots, *limits, ceiling, 1000)
+    chosen = planner.cheapest_runs(slots, *limits, ceiling, saving, walls)
+    longest, best = brute_force(slots, *limits, saving, ceiling, walls)
+    fewest = planner.cheapest_runs(slots, *limits, ceiling, 1000, walls)
     pause = saving * abs(cost_of(fewest))
     assert total(chosen) <= most * Q and under(chosen, block * Q, ceiling)
     assert -min(total(chosen), target * Q) == longest
