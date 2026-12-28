@@ -33,8 +33,6 @@ SAMPLE_S = 900
 HALF_HOUR_S = 1800
 DAY_S = 86400
 PAST_DAYS = 2
-LAST_HOUR_NEED = 0.5
-"""Assumed chance that a deadline charge still runs at its max. Plans barely depend on the exact value."""
 
 Slot = tuple[float, float, float]
 
@@ -758,15 +756,10 @@ def _touching(a: Slot, b: Slot) -> bool:
     return abs(b[0] - a[1]) <= GAP_S
 
 
-def _need(charged_s: float, max_s: float) -> float:
-    """How likely charge is still wanted after ``charged_s``: 1 at first, down to ``LAST_HOUR_NEED`` at ``max_s``."""
-    return 1 - (1 - LAST_HOUR_NEED) * charged_s / max_s
-
-
 def _best_blocks(
     slots: list[Slot], target_s: float, max_s: float, block_s: float, pause_cost: float | None
 ) -> tuple[float, list[Slot]]:
-    """The expected cost and slots of the best plan. ``pause_cost`` ``None`` takes the fewest runs first."""
+    """The cost and slots of the best plan. ``pause_cost`` ``None`` takes the fewest runs first."""
     # (total time, length of the open run capped at block_s) -> (rank, last slot index, cost, runs, chosen slots).
     # The chosen slots are a linked list, so states share their history.
     states: dict[tuple[float, float], tuple] = {(0.0, 0.0): ((0.0, 0), -1, 0.0, 0, None)}
@@ -795,7 +788,7 @@ def _best_blocks(
                 continue
             if total + duration <= max_s + EPS_S and (total + EPS_S < target_s or not closed(run)):
                 _rank, _last, cost, runs, chosen = value
-                cost = round(cost + slot[2] * duration / 3600.0 * _need(total + duration / 2, max_s), 9)
+                cost = round(cost + slot[2] * duration / 3600.0, 9)
                 runs += run == 0
                 offer(
                     (total + duration, min(block_s, run + duration)),
@@ -817,9 +810,8 @@ def cheapest_blocks(
     """The cheapest slots adding up to ``target_s``, in unbroken runs of at least ``block_s``.
 
     Whole runs may pass the target, never ``max_s``. Takes as much time as fits when the target
-    does not. The car may be full early, so later charge weighs less (``_need``), which puts
-    the cheap slots first. A pause must save ``min_saving`` of the cost of the plan with the
-    fewest pauses. Equal cost prefers fewer runs, then an earlier end.
+    does not. A pause must save ``min_saving`` of the cost of the plan with the fewest pauses.
+    Equal cost prefers fewer runs, then an earlier end.
     """
     pause_cost = 0.0
     if min_saving > 0:

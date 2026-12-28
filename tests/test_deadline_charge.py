@@ -47,14 +47,8 @@ def runs(slots):
 # The slot search
 
 
-def expected_cost(chosen, most):
-    """Written out apart from the planner: 100 % need at the start, 50 % at ``most``."""
-    cost = charged = 0
-    for start, end, price in chosen:
-        middle = charged + (end - start) / 2
-        cost += price * (end - start) / 3600 * (1 - 0.5 * middle / most)
-        charged += end - start
-    return cost
+def cost_of(chosen):
+    return sum(price * (end - start) / 3600 for start, end, price in chosen)
 
 
 def brute_force(slots, target, most, block, saving):
@@ -64,7 +58,7 @@ def brute_force(slots, target, most, block, saving):
         chosen = [s for s, k in zip(slots, keep) if k]
         spans = planner._price_runs(chosen, lambda _p: True)
         if total(chosen) <= most and all(e - s >= block for s, e, _ in spans):
-            plans.append((-min(total(chosen), target), len(spans), expected_cost(chosen, most)))
+            plans.append((-min(total(chosen), target), len(spans), cost_of(chosen)))
     longest = min(plans)[0]
     plans = [plan for plan in plans if plan[0] == longest]
     pause = saving * abs(min(plans)[2])
@@ -87,10 +81,10 @@ def test_cheapest_blocks_matches_brute_force(seed, saving, target, most, block):
     chosen = planner.cheapest_blocks(slots, *limits, saving)
     longest, best = brute_force(slots, *limits, saving)
     fewest = planner.cheapest_blocks(slots, *limits, 1000)
-    pause = saving * abs(expected_cost(fewest, most * Q))
+    pause = saving * abs(cost_of(fewest))
     assert total(chosen) <= most * Q
     assert -min(total(chosen), target * Q) == longest
-    assert expected_cost(chosen, most * Q) + pause * len(runs(chosen)) == pytest.approx(best, abs=1e-6)
+    assert cost_of(chosen) + pause * len(runs(chosen)) == pytest.approx(best, abs=1e-6)
 
 
 def search(slots, target_h=4):
@@ -122,13 +116,6 @@ def test_a_pause_must_save_its_share_at_any_price_level(scale):
     assert windows(0.01, 0.05) == 1  # skipping the bump saves about 2 %
     assert windows(0.05, 0.05) == 2  # about 12 %
     assert windows(0.05, 0.3) == 1
-
-
-def test_the_window_starts_with_its_cheap_slots():
-    valley = [0.1 + 0.002 * abs(k - 20) for k in range(41)]  # cheapest at slot 20
-    ((start, end),) = runs(search(quarter_slots(valley)))
-    assert end - start == 16 and 13 <= start < 20
-    assert runs(search(quarter_slots([0.0] * 40))) == [(0, 16)]
 
 
 def test_equal_cost_is_one_early_window():
@@ -182,8 +169,9 @@ def test_splits_when_that_is_clearly_cheaper():
 
     split = ["Wed 22:45-00:15", "Thu 01:45-04:15"]
     assert planned(attrs(0.30)) == (split, "planned")
-    assert planned(attrs(0.28)) == (["Thu 01:45-05:45"], "planned")  # a pause would save about 4 %
-    assert planned(attrs(0.28), deadline_charge_min_pause_saving_pct=0) == (split, "planned")
+    assert planned(attrs(0.28)) == (split, "planned")  # saves about 4 %
+    assert planned(attrs(0.26)) == (["Wed 22:45-02:45"], "planned")  # would save 1.5 %
+    assert planned(attrs(0.26), deadline_charge_min_pause_saving_pct=0) == (split, "planned")
 
 
 def test_partial_and_no_window_when_the_cap_is_too_low():
@@ -200,8 +188,8 @@ def test_partial_and_no_window_when_the_cap_is_too_low():
         (2, ["Wed 23:00-01:00", "Thu 01:30-03:30"]),
         (4, ["Wed 23:00-03:00"]),
         (5, ["Wed 23:00-04:00"]),
-        (6, ["Wed 23:00-05:00"]),
-        (20, ["Wed 23:00-05:00"]),
+        (6, ["Wed 21:30-03:30"]),
+        (20, ["Wed 21:30-03:30"]),
     ],
 )
 def test_the_min_slice_knob_sets_the_shortest_window(slice_h, windows):
@@ -275,7 +263,7 @@ def test_late_prices_are_planned_from_their_arrival():
     def seen(at):
         return {str(round(day.timestamp())): 1.0, str(round((day + timedelta(days=1)).timestamp())): at.timestamp()}
 
-    assert planned(attrs, seen=seen(AFTERNOON)) == (["Wed 19:00-21:00", "Thu 03:00-05:00"], "planned")
+    assert planned(attrs, seen=seen(AFTERNOON)) == (["Wed 17:00-21:00"], "planned")
     late = MORNING.replace(hour=19, minute=30)
     windows, status = planned(attrs, now=late, seen=seen(late))
     assert status == "planned" and windows == ["Wed 19:30-21:00", "Thu 03:00-05:30"]
