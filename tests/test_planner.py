@@ -76,18 +76,24 @@ def run_plan(attrs, now=NOW, today_kwh=None, tomorrow_kwh=None, history=None, ep
     )
 
 
-def test_seed_is_cheapest_min_hours():
-    seed = planner.find_seed(slots([0.08] * 8 + [0.01] * 8 + [0.07] * 8), 7200)
-    assert seed[1] == 8 and seed[2] == 15
+def two_hours(series):
+    """(first slot index, slots) of the cheapest 2 h window at any price."""
+    chosen = planner.cheapest_window(series, planner.WindowKnobs(min_h=2, ceiling=1))
+    return series.index(chosen[0]), chosen
 
 
-def test_seed_tie_gap_and_weighting():
-    assert planner.find_seed(slots([0.03] * 8 + [0.2] * 8 + [0.03] * 8), 7200)[1] == 0
+def test_window_is_the_cheapest_min_hours():
+    first, chosen = two_hours(slots([0.08] * 8 + [0.01] * 8 + [0.07] * 8))
+    assert first == 8 and len(chosen) == 8
+
+
+def test_window_tie_gap_and_weighting():
+    assert two_hours(slots([0.03] * 8 + [0.2] * 8 + [0.03] * 8))[0] == 0
     gapped = slots([0.02] * 8) + slots([0.01] * 8, base=BASE + 8 * SLOT + 3600)
-    assert planner.find_seed(gapped, 7200)[1] == 8
+    assert two_hours(gapped)[0] == 8
     weighted = [(BASE, BASE + 3600, 0.01), (BASE + 3600, BASE + 7200, 0.10), (BASE + 7200, BASE + 14400, 0.06)]
-    avg, i, _j = planner.find_seed(weighted, 7200)
-    assert i == 0 and round(avg, 4) == 0.055
+    first, chosen = two_hours(weighted)
+    assert first == 0 and round(planner.weighted_avg(chosen), 4) == 0.055
 
 
 def test_grow_cheaper_side_under_flex():
@@ -506,6 +512,26 @@ def test_daily_trip_window_respects_the_electricity_price_ceiling():
     assert raised.trip_windows[0].avg == pytest.approx(0.22)
 
 
+def test_daily_trip_pauses_between_two_cheap_hours():
+    attrs = _trip_prices(night=(100, 0.15))
+    for item in attrs["raw_tomorrow"][8:12]:
+        item["value"] = 0.24
+    for item in attrs["raw_tomorrow"][16:20]:
+        item["value"] = 0.15
+    split = [(100 * SLOT, 104 * SLOT), (112 * SLOT, 116 * SLOT)]
+    assert _spans(run_plan(attrs).trip_windows) == split
+    whole = run_plan(attrs, charge_min_slice_h=2)
+    assert _spans(whole.trip_windows) == [(100 * SLOT, 108 * SLOT)]
+    assert _spans(whole.windows) == _spans(run_plan(attrs).windows) == [(184 * SLOT, 192 * SLOT)]
+
+
+def test_daily_trip_takes_the_one_hour_that_fits_under_the_ceiling():
+    attrs = _trip_prices(night=(100, 0.15))
+    for item in attrs["raw_tomorrow"][:4] + attrs["raw_tomorrow"][8:12]:
+        item["value"] = 0.6
+    assert _spans(run_plan(attrs).trip_windows) == [(100 * SLOT, 104 * SLOT)]
+
+
 def test_daily_trip_needs_no_extra_window_when_one_already_ends_by_the_deadline():
     result = run_plan(_trip_prices(night=(100, 0.05)))
     assert _spans(result.windows) == [(100 * SLOT, 108 * SLOT)]
@@ -516,7 +542,8 @@ def test_daily_trip_window_stops_at_the_deadline():
     prices = _trip_prices(dawn=(120, 0.03))
     result = run_plan(prices, window_flex_pct=20, window_flex_eur=0.02)
     assert _spans(result.windows) == [(120 * SLOT, 128 * SLOT)]
-    assert _spans(result.trip_windows) == [(116 * SLOT, 124 * SLOT)]
+    # The hour from 05:15 averages 0.195, the one from 05:00 is over the 0.20 ceiling.
+    assert _spans(result.trip_windows) == [(117 * SLOT, 124 * SLOT)]
 
 
 def test_daily_trip_ignores_the_morning_before_the_epoch_was_seen():

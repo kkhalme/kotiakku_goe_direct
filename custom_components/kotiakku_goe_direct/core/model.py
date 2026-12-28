@@ -68,8 +68,8 @@ class Settings:
     daily_trip_price_flex_eur: float = 0.03
     deadline_charge_min_h: float = 4.0
     deadline_charge_max_h: float = 6.0
-    deadline_charge_min_slice_h: float = 1.0
-    deadline_charge_min_pause_saving_pct: float = 2.0
+    charge_min_slice_h: float = 1.0
+    charge_min_pause_saving_pct: float = 2.0
     deadline_charge_price_ceiling: float = 0.3
     soc_on_pct: float = 92
     soc_hyst_pct: float = 2

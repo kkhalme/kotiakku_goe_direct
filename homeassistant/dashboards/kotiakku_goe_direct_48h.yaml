@@ -530,8 +530,8 @@ views:
               - entity: binary_sensor.kotiakku_goe_direct_surplus_priced_out
               - entity: number.kotiakku_goe_direct_deadline_charge_min_h
               - entity: number.kotiakku_goe_direct_deadline_charge_max_h
-              - entity: number.kotiakku_goe_direct_deadline_charge_min_slice_h
-              - entity: number.kotiakku_goe_direct_deadline_charge_min_pause_saving_pct
+              - entity: number.kotiakku_goe_direct_charge_min_slice_h
+              - entity: number.kotiakku_goe_direct_charge_min_pause_saving_pct
               - entity: number.kotiakku_goe_direct_deadline_charge_price_ceiling
               - entity: number.kotiakku_goe_direct_solar_enough_kwh
               - entity: number.kotiakku_goe_direct_offsun_kw

@@ -54,10 +54,10 @@ KNOBS = (
     Knob("daily_trip_price_flex_eur", "Daily trip price flex euro", 0, 1, 0.001, None, "mdi:currency-eur"),
     Knob("deadline_charge_min_h", "Deadline charge min", 0.25, 24, 0.25, UnitOfTime.HOURS, "mdi:timer-outline"),
     Knob("deadline_charge_max_h", "Deadline charge max", 0.25, 24, 0.25, UnitOfTime.HOURS, "mdi:timer-outline"),
-    Knob("deadline_charge_min_slice_h", "Deadline charge min slice", 0.25, 24, 0.25, UnitOfTime.HOURS, "mdi:timer-outline"),
+    Knob("charge_min_slice_h", "Charge min slice", 0.25, 24, 0.25, UnitOfTime.HOURS, "mdi:timer-outline"),
     Knob(
-        "deadline_charge_min_pause_saving_pct",
-        "Deadline charge min pause saving percentage",
+        "charge_min_pause_saving_pct",
+        "Charge min pause saving percentage",
         0,
         100,
         1,
