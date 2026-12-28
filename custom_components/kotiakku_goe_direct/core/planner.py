@@ -14,7 +14,6 @@ from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import NamedTuple
 
 from .model import (
-    DEADLINE_CHARGE_BLOCK_S,
     DEADLINE_NO_WINDOW,
     DEADLINE_PARTIAL,
     DEADLINE_PLANNED,
@@ -757,10 +756,11 @@ def _touching(a: Slot, b: Slot) -> bool:
     return abs(b[0] - a[1]) <= GAP_S
 
 
-def cheapest_blocks(slots: list[Slot], target_s: float, block_s: float) -> list[Slot]:
+def cheapest_blocks(slots: list[Slot], target_s: float, max_s: float, block_s: float) -> list[Slot]:
     """The cheapest slots adding up to ``target_s``, in unbroken runs of at least ``block_s``.
 
-    Takes as much time as fits when the target does not. Equal cost prefers fewer runs, then an earlier end.
+    Whole runs may pass the target, never ``max_s``. Takes as much time as fits when the target
+    does not. Equal cost prefers fewer runs, then an earlier end.
     """
     # (total time, length of the open run capped at block_s) -> (cost, runs, last slot index, chosen slots).
     # The chosen slots are a linked list, so states share their history.
@@ -785,7 +785,7 @@ def cheapest_blocks(slots: list[Slot], target_s: float, block_s: float) -> list[
                     run = 0.0
             elif broken:
                 continue
-            if total + EPS_S < target_s or not closed(run):
+            if total + duration <= max_s + EPS_S and (total + EPS_S < target_s or not closed(run)):
                 cost, runs, _last, chosen = value
                 cost = round(cost + slot[2] * duration / 3600.0, 9)
                 offer(
@@ -852,7 +852,8 @@ def deadline_charge_windows(
     """Windows for all ``charges`` and the status of the earliest one.
 
     Each deadline takes the cheapest ``deadline_charge_min_h`` under its own price ceiling,
-    split where that is cheaper, then grows by the window flex. Nothing is planned until
+    split into slices of at least ``deadline_charge_min_slice_h`` where that is cheaper, then
+    grows by the window flex up to ``deadline_charge_max_h``. Nothing is planned until
     prices are known up to the deadline. The range starts at fixed moments (charge-after
     hour, request, arrival of the car or of the prices), so the windows do not slide.
     """
@@ -864,6 +865,7 @@ def deadline_charge_windows(
     slots, _offset = epoch_curve(live, now, history, published)
     min_h, max_h = _hour_limits(settings.deadline_charge_min_h, settings.deadline_charge_max_h)
     min_s, max_s = min_h * 3600.0, max_h * 3600.0
+    slice_s = min(max_s, max(0.25, float(settings.deadline_charge_min_slice_h)) * 3600.0)
     flex_pct, flex_eur = max(float(settings.window_flex_pct), 0.0), max(float(settings.window_flex_eur), 0.0)
     ceiling = float(settings.deadline_charge_price_ceiling)
     picked: set[Slot] = set()
@@ -875,7 +877,7 @@ def deadline_charge_windows(
         by = datetime.fromtimestamp(charge.by, now.tzinfo)
         priced_at = first_seen(seen, day_start(datetime.fromtimestamp(charge.by - 1, now.tzinfo)).timestamp())
         start = max(
-            _deadline_range_start(by, min_s, float(settings.daily_trip_charge_after_h)),
+            _deadline_range_start(by, max(min_s, slice_s), float(settings.daily_trip_charge_after_h)),
             charge.since,
             plugged_at or 0.0,
             priced_at or 0.0,
@@ -885,7 +887,7 @@ def deadline_charge_windows(
             for slot in slots
             if slot[0] >= start - TS_EPS_S and slot[1] <= charge.by + EPS_S and slot[2] <= ceiling + PRICE_EPS
         ]
-        chosen = cheapest_blocks(usable, min_s, DEADLINE_CHARGE_BLOCK_S)
+        chosen = cheapest_blocks(usable, min_s, max_s, slice_s)
         if not chosen:
             statuses.append(DEADLINE_NO_WINDOW)
             continue

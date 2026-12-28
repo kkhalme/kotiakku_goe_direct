@@ -21,8 +21,6 @@ METER_GAP_DIVISOR = 5
 LIMITED_MARGIN_MIN_W = 500
 LIMITED_MARGIN_DIVISOR = 10
 CAR_SOC_HYST_PCT = 2
-DEADLINE_CHARGE_BLOCK_S = 3600
-"""Shortest single window of a deadline charge."""
 
 POLICY_SOLAR_PRIORITY = "SolarPriority"
 POLICY_SOLAR_AND_GRID = "SolarAndGrid"
@@ -70,6 +68,7 @@ class Settings:
     daily_trip_price_flex_eur: float = 0.03
     deadline_charge_min_h: float = 4.0
     deadline_charge_max_h: float = 6.0
+    deadline_charge_min_slice_h: float = 1.0
     deadline_charge_price_ceiling: float = 0.3
     soc_on_pct: float = 92
     soc_hyst_pct: float = 2

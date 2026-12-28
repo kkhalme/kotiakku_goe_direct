@@ -47,53 +47,69 @@ def runs(slots):
 # The slot search
 
 
-def brute_force(slots, target, block):
-    """Best (time, cost, runs) over every subset of ``slots``."""
+def ranked(chosen, spans, target):
+    return -min(total(chosen), target), round(sum(p for *_, p in chosen), 6), len(spans)
+
+
+def brute_force(slots, target, most, block):
+    """Best (time up to the target, cost, runs) over every subset of ``slots``."""
     best = None
     for keep in itertools.product((False, True), repeat=len(slots)):
         chosen = [s for s, k in zip(slots, keep) if k]
-        spans = planner._price_runs(chosen, lambda _p: True)
-        if total(chosen) > target or any(e - s < block for s, e, _ in spans):
+        if total(chosen) > most:
             continue
-        key = (-total(chosen), round(sum(p for *_, p in chosen), 6), len(spans))
+        spans = planner._price_runs(chosen, lambda _p: True)
+        if any(e - s < block for s, e, _ in spans):
+            continue
+        key = ranked(chosen, spans, target)
         best = key if best is None else min(best, key)
     return best
 
 
-@pytest.mark.parametrize("seed", range(12))
-def test_cheapest_blocks_matches_brute_force(seed):
-    rng = random.Random(seed)
-    slots = quarter_slots([rng.choice([-0.02, 0.01, 0.05, 0.1, 0.2, 0.3]) for _ in range(12)])
-    if seed % 3 == 0:
+@pytest.mark.parametrize(
+    ("target", "most", "block"),
+    [(8, 8, 4), (8, 12, 4), (8, 8, 1), (7, 9, 2), (7, 9, 5), (7, 10, 5), (4, 8, 6), (6, 6, 6)],
+)
+@pytest.mark.parametrize("seed", range(3))
+def test_cheapest_blocks_matches_brute_force(seed, target, most, block):
+    rng = random.Random(f"{seed} {target} {most} {block}")
+    # A negative price would make the brute force pass the target for profit.
+    lowest = -0.02 if most == target else 0.02
+    slots = quarter_slots([rng.choice([lowest, 0.01, 0.05, 0.1, 0.2, 0.3]) for _ in range(12)])
+    if seed == 0:
         del slots[rng.randrange(3, 9)]
-    chosen = planner.cheapest_blocks(slots, 8 * Q, 4 * Q)
-    found = (-total(chosen), round(sum(p for *_, p in chosen), 6), len(runs(chosen)))
-    assert found == brute_force(slots, 8 * Q, 4 * Q)
+    chosen = planner.cheapest_blocks(slots, target * Q, most * Q, block * Q)
+    assert total(chosen) <= most * Q
+    assert ranked(chosen, runs(chosen), target * Q) == brute_force(slots, target * Q, most * Q, block * Q)
+
+
+def search(slots, target_h=4):
+    return planner.cheapest_blocks(slots, target_h * 3600, 6 * 3600, 3600)
 
 
 def test_windows_cross_hour_edges_and_need_not_be_whole_hours():
     prices = [0.2] * 40
     prices[7:12] = [0.02] * 5  # 01:45–03:00
     prices[21:32] = [0.03] * 11  # 05:15–08:00
-    assert runs(planner.cheapest_blocks(quarter_slots(prices), 4 * 3600, 3600)) == [(7, 12), (21, 32)]
+    assert runs(search(quarter_slots(prices))) == [(7, 12), (21, 32)]
 
 
 def test_a_dip_shorter_than_an_hour_does_not_make_a_window_of_its_own():
     prices = [0.1] * 40
     prices[30:33] = [0.09] * 3
     prices[0:16] = [0.05] * 16
-    assert runs(planner.cheapest_blocks(quarter_slots(prices), 4 * 3600, 3600)) == [(0, 16)]
+    assert runs(search(quarter_slots(prices))) == [(0, 16)]
 
 
 def test_equal_cost_is_one_early_window():
-    assert runs(planner.cheapest_blocks(quarter_slots([0.1] * 56), 4 * 3600, 3600)) == [(0, 16)]
+    assert runs(search(quarter_slots([0.1] * 56))) == [(0, 16)]
 
 
 def test_hourly_prices_and_nothing_to_choose_from():
     hourly = quarter_slots([0.3, 0.1, 0.3, 0.05, 0.05, 0.3, 0.1], step=3600)
-    assert total(planner.cheapest_blocks(hourly, 4 * 3600, 3600)) == 4 * 3600
-    assert planner.cheapest_blocks([], 3600, 3600) == []
-    assert planner.cheapest_blocks(quarter_slots([0.1] * 3), 3600, 3600) == []
+    assert total(search(hourly)) == 4 * 3600
+    assert search([], 1) == []
+    assert search(quarter_slots([0.1] * 3), 1) == []
 
 
 # Planning
@@ -139,6 +155,36 @@ def test_partial_and_no_window_when_the_cap_is_too_low():
     attrs = night(lambda h: -3 <= h < -2 or 2 <= h < 3.5 or 5 <= h < 5.75, high=0.4)
     assert planned(attrs) == (["Wed 21:00-22:00", "Thu 02:00-03:30"], "partial")
     assert planned(night(low=0.35, high=0.4)) == ([], "no_window")
+
+
+@pytest.mark.parametrize(
+    ("slice_h", "windows"),
+    [
+        (0.25, ["Wed 21:30-22:00", "Wed 23:00-00:00", "Thu 01:30-04:00"]),
+        (1, ["Wed 23:00-00:00", "Thu 01:00-04:00"]),
+        (2, ["Wed 23:00-01:00", "Thu 01:30-03:30"]),
+        (4, ["Wed 23:00-03:00"]),
+        (5, ["Wed 23:00-04:00"]),
+        (6, ["Wed 21:30-03:30"]),
+        (20, ["Wed 21:30-03:30"]),
+    ],
+)
+def test_the_min_slice_knob_sets_the_shortest_window(slice_h, windows):
+    def price(h):
+        """0.10 at 21:30–22, 23–24 and 01:30–04, 0.20 between the last two, 0.25 between the first two."""
+        cheap = -2.5 <= h < -2 or -1 <= h < 0 or 1.5 <= h < 4
+        return 0.1 if cheap else 0.2 if 0 <= h < 1.5 else 0.25 if -2 <= h < -1 else 0.29
+
+    attrs = attrs_for(AFTERNOON, lambda h: price(h - 24), price)
+    assert planned(attrs, deadline_charge_min_slice_h=slice_h) == (windows, "planned")
+
+
+def test_a_large_slice_never_passes_the_max_and_needs_a_stretch_of_its_length():
+    attrs = night(lambda h: -6 <= h < -2.5 or 2 <= h < 5.5, high=0.4)  # two stretches of 3.5 h
+    assert planned(attrs, deadline_charge_min_slice_h=3.5) == (["Wed 18:00-21:30"], "partial")
+    assert planned(attrs, deadline_charge_min_slice_h=3.5, deadline_charge_max_h=7)[1] == "planned"
+    assert planned(attrs, deadline_charge_min_slice_h=3) == (["Wed 18:30-21:30", "Thu 02:00-05:00"], "planned")
+    assert planned(attrs, deadline_charge_min_slice_h=4) == ([], "no_window")
 
 
 def test_grows_to_the_max_within_the_flex_and_under_the_cap():
