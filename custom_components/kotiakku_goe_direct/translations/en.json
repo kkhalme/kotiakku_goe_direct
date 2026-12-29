@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Kotiakku go-e Direct",
-        "description": "Pick the sensors this integration reads (never writes) and each charger's MQTT serial (go-eCharger/<serial>). Charger 1 is required; 2–4 are optional.",
+        "description": "Pick the sensors this integration reads (never writes) and each charger's serial from its MQTT path, such as go-eCharger/123456. Charger 1 is required; 2–4 are optional.",
         "data": {
           "price_entity": "Spot-price sensor (raw_today / raw_tomorrow)",
           "soc_entity": "Kotiakku state of charge",
@@ -42,7 +42,7 @@
       }
     },
     "error": {
-      "invalid_serial": "Serials are 4–12 letters or digits, as in go-eCharger/<serial>.",
+      "invalid_serial": "Serials are 4–12 letters or digits, as in go-eCharger/123456.",
       "duplicate_serial": "Each charger serial must be unique.",
       "incomplete_car": "A car needs its state of charge, location and cable sensors.",
       "no_zone": "Pick a zone for at least one charger.",
@@ -97,7 +97,7 @@
       }
     },
     "error": {
-      "invalid_serial": "Serials are 4–12 letters or digits, as in go-eCharger/<serial>.",
+      "invalid_serial": "Serials are 4–12 letters or digits, as in go-eCharger/123456.",
       "duplicate_serial": "Each charger serial must be unique.",
       "incomplete_car": "A car needs its state of charge, location and cable sensors.",
       "no_zone": "Pick a zone for at least one charger.",

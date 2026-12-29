@@ -16,9 +16,9 @@ Requirements: Home Assistant 2026.10 or newer, the MQTT integration able to publ
 
 Then **Settings → Devices & services → Add integration → Kotiakku go-e Direct**.
 
-### Renamed entities
+### Upgrading
 
-An upgrade renames these by itself and keeps their value, history and customisations. An entity id you changed by hand stays. Update your own automations, scripts and dashboards:
+**2.0.0** renames these entities by itself and keeps their value, history and customisations. An entity id you changed by hand stays. Update your own automations, scripts and dashboards:
 
 | Old | New |
 | --- | --- |
@@ -185,6 +185,16 @@ pytest
 ```
 
 The core (`core/planner.py`, `core/engine.py`, `core/cars.py`, `core/deadline_charge.py`) has no Home Assistant imports, so the tests, including 48 h Finnish year-round simulations, run without Home Assistant.
+
+The same tests run on every pull request, with Home Assistant's and HACS's validation.
+
+## Releases
+
+The version is in `custom_components/kotiakku_goe_direct/manifest.json`. When a change to it reaches `main` and the tests and Home Assistant's validation pass, the release `v<version>` is published with notes from the merged pull requests, and HACS offers it as an update. Other merges wait for the next version.
+
+- **Major** (3.0.0): automations, dashboards or settings must be changed. Describe it under *Upgrading*.
+- **Minor** (2.1.0): a new feature or different behaviour.
+- **Patch** (2.0.1): a fix.
 
 ## Graphs
 
