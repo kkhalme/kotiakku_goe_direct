@@ -450,6 +450,17 @@ def test_priced_out_blocks_surplus_start_but_not_full_or_keep():
     assert sim.step(dt=15 * 60).cmd("A") == (2, 11)
 
 
+def test_keep_never_passes_the_per_charger_amp_cap():
+    sim = Sim("A").car("A", CAR_COMPLETE, 0)
+    sim.settings.keep["A"] = True
+    sim.settings.max_a, sim.settings.after_charge_complete_keep_a = 16, 20
+    sim.step(0)
+    assert sim.role("A") == ROLE_KEEP and sim.cmd("A") == (2, 16)
+    sim.settings.max_a = 32
+    sim.step(0)
+    assert sim.cmd("A") == (2, 20)
+
+
 def test_keep_take_uses_the_leftover_pool():
     sim = Sim("A", "B").car("A", CAR_COMPLETE, 3000)
     sim.settings.keep["A"] = True

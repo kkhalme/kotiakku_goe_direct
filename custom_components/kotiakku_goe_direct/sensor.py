@@ -6,8 +6,10 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.const import UnitOfPower
+from homeassistant.util import dt as dt_util
 
 from .const import CONF_PRICE_ENTITY
+from .core.model import DEADLINE_FORCE_OFF, POLICY_FORCE_OFF
 from .entity import HubEntity, iso, window_attrs
 from .goe import wanted_state
 
@@ -22,24 +24,25 @@ async def async_setup_entry(hass, entry, async_add_entities):
 class WindowSensor(HubEntity, SensorEntity):
     """First planned window start (a finished window stays the plan)."""
 
-    KEY = "window"
+    KEY = "cheap_window"
     _attr_device_class = SensorDeviceClass.TIMESTAMP
     _attr_icon = "mdi:ev-station"
 
     def __init__(self, hub):
-        super().__init__(hub, "sensor", self.KEY, "Window")
+        super().__init__(hub, "sensor", self.KEY, "Cheap window")
 
     @property
     def native_value(self):
         plan = self.snapshot and self.snapshot.plan
-        return plan.windows[0].start if plan and plan.windows else None
+        first = plan and plan.next_window(dt_util.now())
+        return first.start if first else None
 
     @property
     def extra_state_attributes(self):
         plan = self.snapshot and self.snapshot.plan
         if not plan:
             return {"source_entity": self.coordinator.entity(CONF_PRICE_ENTITY)}
-        first = plan.windows[0] if plan.windows else None
+        first = plan.next_window(dt_util.now())
         return {
             "end": iso(first and first.end),
             "avg": first and first.avg,
@@ -135,10 +138,16 @@ class RoleSensor(HubEntity, SensorEntity):
         windows = plan = None
         if d:
             plan = self.snapshot.plans[self.serial]
-            trips = plan.trip_windows
-            windows = [{**window_attrs(w), "trip": w in trips} for w in d.windows]
+            windows = [
+                {**window_attrs(w), "trip": w in plan.trip_windows, "deadline_charge": w in plan.deadline_charge_windows}
+                for w in d.windows
+            ]
         mem = self.coordinator.memory.of(self.serial)
         car = self.snapshot and self.snapshot.cars.get(mem.parked_car)
+        deadlines = self.coordinator.deadline_charges(self.serial)
+        status = plan and plan.deadline_charge_status
+        if deadlines and self.coordinator.settings.policy[self.serial] == POLICY_FORCE_OFF:
+            status = DEADLINE_FORCE_OFF
         return {
             "command": d and wanted_state(d.command),
             "windows": windows,
@@ -156,6 +165,8 @@ class RoleSensor(HubEntity, SensorEntity):
             "car_soc": mem.car_soc,
             "max_price": plan and plan.max_price,
             "wait_for_window": plan and plan.wait_for_window,
+            "deadline_charge_by": iso(dt_util.as_local(dt_util.utc_from_timestamp(deadlines[0].by)) if deadlines else None),
+            "deadline_charge_status": status,
         }
 
 

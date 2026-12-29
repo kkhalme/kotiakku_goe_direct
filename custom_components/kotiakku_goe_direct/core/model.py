@@ -39,6 +39,12 @@ ROLE_KEEP = "keep"
 ROLE_SURPLUS = "surplus"
 ROLE_OFF = "off"
 
+DEADLINE_WAITING = "waiting_for_prices"
+DEADLINE_PLANNED = "planned"
+DEADLINE_PARTIAL = "partial"
+DEADLINE_NO_WINDOW = "no_window"
+DEADLINE_FORCE_OFF = "force_off"
+
 CAR_IDLE, CAR_CHARGING, CAR_WAITCAR, CAR_COMPLETE, CAR_ERROR = 1, 2, 3, 4, 5
 PLUGGED_CARS = (CAR_CHARGING, CAR_WAITCAR, CAR_COMPLETE, CAR_ERROR)
 
@@ -51,8 +57,8 @@ def psm_of(phase: str) -> int:
 class Settings:
     """Knob values. Field names are the entity keys that edit them."""
 
-    window_min_h: float = 2.0
-    window_max_h: float = 5.0
+    cheap_window_min_h: float = 2.0
+    cheap_window_max_h: float = 5.0
     electricity_price_ceiling: float = 0.2
     window_flex_pct: float = 20.0
     window_flex_eur: float = 0.02
@@ -60,6 +66,11 @@ class Settings:
     daily_trip_charge_before_h: float = 7.0
     daily_trip_price_flex_pct: float = 5.0
     daily_trip_price_flex_eur: float = 0.03
+    deadline_charge_min_h: float = 4.0
+    deadline_charge_max_h: float = 6.0
+    charge_min_slice_h: float = 1.0
+    charge_min_pause_saving_pct: float = 2.0
+    deadline_charge_price_ceiling: float = 0.3
     soc_on_pct: float = 92
     soc_hyst_pct: float = 2
     surplus_start_w: float = 2000
@@ -146,6 +157,19 @@ class Car:
     plugged: bool | None = None
 
 
+@dataclass(frozen=True)
+class DeadlineCharge:
+    """A one-off long charge wanted by ``by``, asked for at ``since``. Both are timestamps."""
+
+    by: float
+    since: float
+    name: str
+
+    @property
+    def uid(self) -> str:
+        return str(round(self.by))
+
+
 @dataclass
 class HouseReading:
     """Current Kotiakku state. ``sample`` is (solar_w, house_w, ev_w or None)
@@ -201,16 +225,24 @@ class Plan:
     raised: bool = False
     """A SoC step allows more than the electricity price ceiling."""
     wait_for_window: bool = True
+    deadline_charge_windows: list[Window] = field(default_factory=list)
+    """Windows for this charger's own deadlines, on top of what its policy uses."""
+    deadline_charge_status: str | None = None
+    """How the next deadline is planned. ``None`` without deadlines."""
 
     def in_window(self, now: datetime) -> bool:
         return any(w.start <= now < w.end for w in self.windows)
+
+    def next_window(self, now: datetime) -> Window | None:
+        """The running or next window. The last one when all have ended."""
+        return next((w for w in self.windows if w.end > now), self.windows[-1] if self.windows else None)
 
     def priced_out_at(self, now: datetime) -> Window | None:
         return next((w for w in self.surplus_priced_out if w.start <= now < w.end), None)
 
     def next_boundary(self, now: datetime) -> datetime | None:
         charge = self.windows + self.trip_windows if self.wait_for_window else self.affordable
-        spans = charge + self.surplus_priced_out
+        spans = charge + self.deadline_charge_windows + self.surplus_priced_out
         edges = [t for w in spans for t in (w.start, w.end) if t > now]
         return min(edges, default=None)
 
@@ -247,6 +279,9 @@ class ChargerMemory:
     start_armed_at: datetime | None = None
     parked_car: str | None = None
     car_soc: float | None = None
+    plugged_at: float | None = None
+    """When a car was last seen arriving. A deadline charge is not planned before it."""
+    deadline_charges: list[DeadlineCharge] = field(default_factory=list)
 
 
 @dataclass

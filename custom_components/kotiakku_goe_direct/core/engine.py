@@ -170,7 +170,8 @@ def charger_windows(settings: Settings, serial: str, plan: Plan, now: datetime) 
     Force On Until Unplug does not change them. Force on is full all the time and
     has none; SolarPriority has none while solar is enough. A raised SoC step
     follows DailyTrip, because a dearer window tonight is the point of it. A step
-    that does not wait for a window charges in every affordable slot.
+    that does not wait for a window charges in every affordable slot. The charger's
+    own deadline windows come on top under every surplus policy.
     """
     policy = settings.policy[serial]
     if policy not in SURPLUS_POLICIES:
@@ -182,7 +183,8 @@ def charger_windows(settings: Settings, serial: str, plan: Plan, now: datetime) 
     elif policy == POLICY_SOLAR_AND_GRID or (policy == POLICY_SOLAR_PRIORITY and not plan.enough):
         spans = plan.windows
     else:
-        return []
+        spans = []
+    spans = spans + plan.deadline_charge_windows
     return sorted((w for w in spans if w.end > now), key=lambda w: (w.start, w.end))
 
 
@@ -234,7 +236,8 @@ def _fixed_command(settings: Settings, role_: str) -> Command:
     if role_ == ROLE_FULL:
         return _on(settings, 2, settings.max_a)
     if role_ == ROLE_KEEP:
-        return _on(settings, psm_of(settings.after_charge_complete_keep_phase), settings.after_charge_complete_keep_a)
+        amp = min(settings.after_charge_complete_keep_a, settings.max_a)
+        return _on(settings, psm_of(settings.after_charge_complete_keep_phase), amp)
     return OFF
 
 
@@ -258,6 +261,14 @@ def _unplugged(serial: str, mem: ChargerMemory, until: dict, keep: dict, switche
             _LOGGER.info("%s %s off (unplugged)", serial, name)
     mem.cut = False
     mem.idle_since = None
+
+
+def note_plugged_at(chargers: list[Charger], memory: Memory, now: datetime) -> None:
+    """Stamp a car that arrived since the last ``decide``. Call before planning."""
+    for charger in chargers:
+        mem = memory.of(charger.serial)
+        if charger.plugged and mem.last_plugged is False:
+            mem.plugged_at = now.timestamp()
 
 
 def _track_plugs(chargers: list[Charger], memory: Memory, until: dict, keep: dict, switches: dict) -> None:

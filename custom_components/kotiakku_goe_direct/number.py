@@ -13,8 +13,7 @@ from homeassistant.const import (
 from homeassistant.helpers import restore_state
 from homeassistant.helpers.restore_state import RestoreEntity
 
-from .const import DOMAIN
-from .entity import SettingEntity
+from .entity import RENAMED, SettingEntity, unique_id
 
 AMPERE = UnitOfElectricCurrent.AMPERE
 
@@ -29,29 +28,31 @@ class Knob:
     unit: str | None
     icon: str
     integer: bool = False
-    replaces: str | None = None
-    """Key of a renamed knob whose restored state seeds this one when it has none of its own."""
 
 
 KNOBS = (
-    Knob("window_min_h", "Window min", 0.25, 24, 0.25, UnitOfTime.HOURS, "mdi:timer-outline"),
-    Knob("window_max_h", "Window max", 0.25, 24, 0.25, UnitOfTime.HOURS, "mdi:timer-outline"),
+    Knob("cheap_window_min_h", "Cheap window min", 0.25, 24, 0.25, UnitOfTime.HOURS, "mdi:timer-outline"),
+    Knob("cheap_window_max_h", "Cheap window max", 0.25, 24, 0.25, UnitOfTime.HOURS, "mdi:timer-outline"),
     Knob("electricity_price_ceiling", "Electricity price ceiling", -1, 5, 0.001, None, "mdi:currency-eur"),
     Knob("window_flex_pct", "Window price flex percentage", 0, 100, 1, PERCENTAGE, "mdi:percent-outline"),
     Knob("window_flex_eur", "Window price flex euro", 0, 1, 0.001, None, "mdi:currency-eur"),
     Knob("daily_trip_charge_after_h", "Daily trip charge after hour", 0, 24, 0.25, UnitOfTime.HOURS, "mdi:timer-outline"),
-    Knob(
-        "daily_trip_charge_before_h",
-        "Daily trip charge before hour",
-        0,
-        24,
-        0.25,
-        UnitOfTime.HOURS,
-        "mdi:timer-outline",
-        replaces="daily_trip_deadline_h",
-    ),
+    Knob("daily_trip_charge_before_h", "Daily trip charge before hour", 0, 24, 0.25, UnitOfTime.HOURS, "mdi:timer-outline"),
     Knob("daily_trip_price_flex_pct", "Daily trip price flex percentage", 0, 100, 1, PERCENTAGE, "mdi:percent-outline"),
     Knob("daily_trip_price_flex_eur", "Daily trip price flex euro", 0, 1, 0.001, None, "mdi:currency-eur"),
+    Knob("deadline_charge_min_h", "Deadline charge min", 0.25, 24, 0.25, UnitOfTime.HOURS, "mdi:timer-outline"),
+    Knob("deadline_charge_max_h", "Deadline charge max", 0.25, 24, 0.25, UnitOfTime.HOURS, "mdi:timer-outline"),
+    Knob("charge_min_slice_h", "Charge min slice", 0.25, 24, 0.25, UnitOfTime.HOURS, "mdi:timer-outline"),
+    Knob(
+        "charge_min_pause_saving_pct",
+        "Charge min pause saving percentage",
+        0,
+        100,
+        1,
+        PERCENTAGE,
+        "mdi:percent-outline",
+    ),
+    Knob("deadline_charge_price_ceiling", "Deadline charge price ceiling", -1, 5, 0.001, None, "mdi:currency-eur"),
     Knob("soc_on_pct", "Surplus SoC on", 0, 100, 1, PERCENTAGE, "mdi:battery-charging-80"),
     Knob("soc_hyst_pct", "Surplus SoC hysteresis", 0, 20, 1, PERCENTAGE, "mdi:battery-minus"),
     Knob("surplus_start_w", "Surplus start leftover", 0, 50000, 50, UnitOfPower.WATT, "mdi:lightning-bolt"),
@@ -91,8 +92,8 @@ class KnobNumber(SettingEntity, RestoreEntity, NumberEntity):
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         last = await self.async_get_last_state()
-        if last is None and self._knob.replaces:
-            stored = restore_state.async_get(self.hass).last_states.get(f"number.{DOMAIN}_{self._knob.replaces}")
+        if last is None and (old := RENAMED.get(self._knob.key)):
+            stored = restore_state.async_get(self.hass).last_states.get(f"number.{unique_id(old)}")
             last = stored.state if stored is not None else None
         try:
             value = float(last.state) if last is not None else None

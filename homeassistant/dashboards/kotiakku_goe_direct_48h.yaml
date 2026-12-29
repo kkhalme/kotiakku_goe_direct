@@ -9,7 +9,7 @@
 #
 # Edit only the leftover chart inputs (solar / house / Controller mean)
 # and charger serials 111111 / 222222. Spot uses the `source_entity`
-# attribute of `sensor.kotiakku_goe_direct_window` (the configured price sensor).
+# attribute of `sensor.kotiakku_goe_direct_cheap_window` (the configured price sensor).
 #
 # configuration.yaml (optional YAML dashboard):
 #   lovelace:
@@ -30,15 +30,15 @@ views:
         cards:
           - type: markdown
             content: >
-              {% set price = state_attr('sensor.kotiakku_goe_direct_window', 'source_entity') or '' %}
+              {% set price = state_attr('sensor.kotiakku_goe_direct_cheap_window', 'source_entity') or '' %}
               {% set leftover_w = states('sensor.kotiakku_goe_direct_available_surplus') %}
               {% set leftover = (leftover_w | float(0) / 1000) if leftover_w | is_number else none %}
-              **48 h from local midnight** · green = SolarPriority window · orange = off-sun · red = price ceiling · purple = surplus charging price ceiling.
+              **48 h from local midnight** · green = cheap window · orange = off-sun · red = price ceiling · purple = surplus charging price ceiling.
 
               Spot **{{ states(price) if price else '—' }}** {{ state_attr(price, 'unit_of_measurement') or '' }}
               · leftover **{{ leftover | round(2) if leftover is not none else '—' }} kW**
               (`sensor.kotiakku_goe_direct_available_surplus`)
-              · windows {% set wins = state_attr('sensor.kotiakku_goe_direct_window', 'windows') or [] %}{% if wins %}{% for w in wins %}{{ w.start }} → {{ w.end }}{% if not loop.last %}; {% endif %}{% endfor %}{% else %}{{ states('sensor.kotiakku_goe_direct_window') }} → {{ state_attr('sensor.kotiakku_goe_direct_window', 'end') }}{% endif %}.
+              · windows {% set wins = state_attr('sensor.kotiakku_goe_direct_cheap_window', 'windows') or [] %}{% if wins %}{% for w in wins %}{{ w.start }} → {{ w.end }}{% if not loop.last %}; {% endif %}{% endfor %}{% else %}{{ states('sensor.kotiakku_goe_direct_cheap_window') }} → {{ state_attr('sensor.kotiakku_goe_direct_cheap_window', 'end') }}{% endif %}.
 
               {% for serial in ['111111', '222222'] %}{% set role = 'sensor.kotiakku_goe_direct_role_' ~ serial %}{% set car = state_attr(role, 'parked_car') %}{{ '· ' if not loop.first }}charger {{ loop.index }}: **{{ car ~ ' ' ~ state_attr(role, 'car_soc') ~ ' %' if car else 'no tracked car' }}**, max price {{ state_attr(role, 'max_price') }} {% endfor %}
 
@@ -51,7 +51,7 @@ views:
             show_state: true
             columns: 7
             entities:
-              - entity: binary_sensor.kotiakku_goe_direct_window_active
+              - entity: binary_sensor.kotiakku_goe_direct_cheap_window_active
                 name: Window
               - entity: binary_sensor.kotiakku_goe_direct_solar_enough
                 name: Enough solar
@@ -88,7 +88,7 @@ views:
           - type: custom:apexcharts-card
             header:
               show: true
-              title: Spot · SolarPriority window · off-sun
+              title: Spot · cheap window · off-sun
               show_states: false
             graph_span: 2d
             span:
@@ -109,7 +109,7 @@ views:
                   title:
                     text: €/kWh
             series:
-              - entity: sensor.kotiakku_goe_direct_window
+              - entity: sensor.kotiakku_goe_direct_cheap_window
                 name: Window
                 yaxis_id: price
                 type: area
@@ -143,7 +143,7 @@ views:
                     return out;
                   }
                   function priceSlots() {
-                    const raw = String((((hass.states['sensor.kotiakku_goe_direct_window'] || {}).attributes) || {}).source_entity || '').trim();
+                    const raw = String((((hass.states['sensor.kotiakku_goe_direct_cheap_window'] || {}).attributes) || {}).source_entity || '').trim();
                     const id = raw || 'sensor.nordpool_kwh_fi';
                     const a = ((hass.states[id] || {}).attributes) || {};
                     return [].concat(a.raw_today || a.today || [], a.raw_tomorrow || a.tomorrow || []);
@@ -165,7 +165,7 @@ views:
                     pts.push([t, on ? slotVal(entry) : 0]);
                   }
                   return pts;
-              - entity: sensor.kotiakku_goe_direct_window
+              - entity: sensor.kotiakku_goe_direct_cheap_window
                 name: Off-sun
                 yaxis_id: price
                 type: area
@@ -197,7 +197,7 @@ views:
                     return out;
                   }
                   function priceSlots() {
-                    const raw = String((((hass.states['sensor.kotiakku_goe_direct_window'] || {}).attributes) || {}).source_entity || '').trim();
+                    const raw = String((((hass.states['sensor.kotiakku_goe_direct_cheap_window'] || {}).attributes) || {}).source_entity || '').trim();
                     const id = raw || 'sensor.nordpool_kwh_fi';
                     const a = ((hass.states[id] || {}).attributes) || {};
                     return [].concat(a.raw_today || a.today || [], a.raw_tomorrow || a.tomorrow || []);
@@ -219,7 +219,7 @@ views:
                     pts.push([t, on ? slotVal(entry) : 0]);
                   }
                   return pts;
-              - entity: sensor.kotiakku_goe_direct_window
+              - entity: sensor.kotiakku_goe_direct_cheap_window
                 name: Spot
                 yaxis_id: price
                 type: line
@@ -340,7 +340,7 @@ views:
                     return out;
                   }
                   function priceSlots() {
-                    const raw = String((((hass.states['sensor.kotiakku_goe_direct_window'] || {}).attributes) || {}).source_entity || '').trim();
+                    const raw = String((((hass.states['sensor.kotiakku_goe_direct_cheap_window'] || {}).attributes) || {}).source_entity || '').trim();
                     const id = raw || 'sensor.nordpool_kwh_fi';
                     const a = ((hass.states[id] || {}).attributes) || {};
                     return [].concat(a.raw_today || a.today || [], a.raw_tomorrow || a.tomorrow || []);
@@ -489,6 +489,16 @@ views:
                   const v = Number.isFinite(n) ? n * 230 / 1000 : 7.36;
                   return [[start.getTime(), v], [end.getTime(), v]];
 
+          - type: todo-list
+            title: Charger 1 deadlines
+            entity: todo.kotiakku_goe_direct_deadline_charges_111111
+            display_order: duedate_asc
+
+          - type: todo-list
+            title: Charger 2 deadlines
+            entity: todo.kotiakku_goe_direct_deadline_charges_222222
+            display_order: duedate_asc
+
           - type: entities
             title: Policies + windows
             show_header_toggle: false
@@ -498,25 +508,43 @@ views:
               - entity: switch.kotiakku_goe_direct_after_charge_complete_keep_enable_111111
               - entity: switch.kotiakku_goe_direct_after_charge_complete_keep_111111
               - entity: number.kotiakku_goe_direct_priority_111111
+              - entity: button.kotiakku_goe_direct_deadline_charge_add_next_morning_111111
+              - entity: button.kotiakku_goe_direct_deadline_charge_remove_all_111111
               - entity: sensor.kotiakku_goe_direct_role_111111
               - entity: select.kotiakku_goe_direct_policy_222222
               - entity: switch.kotiakku_goe_direct_until_unplug_222222
               - entity: switch.kotiakku_goe_direct_after_charge_complete_keep_enable_222222
               - entity: switch.kotiakku_goe_direct_after_charge_complete_keep_222222
               - entity: number.kotiakku_goe_direct_priority_222222
+              - entity: button.kotiakku_goe_direct_deadline_charge_add_next_morning_222222
+              - entity: button.kotiakku_goe_direct_deadline_charge_remove_all_222222
               - entity: sensor.kotiakku_goe_direct_role_222222
-              - entity: sensor.kotiakku_goe_direct_window
+              - entity: sensor.kotiakku_goe_direct_cheap_window
               - entity: binary_sensor.kotiakku_goe_direct_solar_enough
-              - entity: number.kotiakku_goe_direct_window_min_h
-              - entity: number.kotiakku_goe_direct_window_max_h
+              - entity: number.kotiakku_goe_direct_cheap_window_min_h
+              - entity: number.kotiakku_goe_direct_cheap_window_max_h
               - entity: number.kotiakku_goe_direct_window_flex_pct
               - entity: number.kotiakku_goe_direct_window_flex_eur
               - entity: number.kotiakku_goe_direct_electricity_price_ceiling
               - entity: number.kotiakku_goe_direct_surplus_charging_price_ceiling
               - entity: binary_sensor.kotiakku_goe_direct_surplus_priced_out
+              - entity: number.kotiakku_goe_direct_daily_trip_charge_after_h
+              - entity: number.kotiakku_goe_direct_daily_trip_charge_before_h
+              - entity: number.kotiakku_goe_direct_daily_trip_price_flex_pct
+              - entity: number.kotiakku_goe_direct_daily_trip_price_flex_eur
+              - entity: number.kotiakku_goe_direct_deadline_charge_min_h
+              - entity: number.kotiakku_goe_direct_deadline_charge_max_h
+              - entity: number.kotiakku_goe_direct_charge_min_slice_h
+              - entity: number.kotiakku_goe_direct_charge_min_pause_saving_pct
+              - entity: number.kotiakku_goe_direct_deadline_charge_price_ceiling
               - entity: number.kotiakku_goe_direct_solar_enough_kwh
               - entity: number.kotiakku_goe_direct_offsun_kw
               - entity: select.kotiakku_goe_direct_after_charge_complete_keep_phase
               - entity: number.kotiakku_goe_direct_after_charge_complete_keep_a
               - entity: select.kotiakku_goe_direct_surplus_preferred_start_phase
               - entity: number.kotiakku_goe_direct_max_1phase_amp
+              - entity: number.kotiakku_goe_direct_max_a
+              - entity: number.kotiakku_goe_direct_group_lot_a
+              - entity: number.kotiakku_goe_direct_soc_on_pct
+              - entity: number.kotiakku_goe_direct_soc_hyst_pct
+              - entity: number.kotiakku_goe_direct_hold_minutes
