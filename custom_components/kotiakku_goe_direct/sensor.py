@@ -34,14 +34,15 @@ class WindowSensor(HubEntity, SensorEntity):
     @property
     def native_value(self):
         plan = self.snapshot and self.snapshot.plan
-        return plan.windows[0].start if plan and plan.windows else None
+        first = plan and plan.next_window(dt_util.now())
+        return first.start if first else None
 
     @property
     def extra_state_attributes(self):
         plan = self.snapshot and self.snapshot.plan
         if not plan:
             return {"source_entity": self.coordinator.entity(CONF_PRICE_ENTITY)}
-        first = plan.windows[0] if plan.windows else None
+        first = plan.next_window(dt_util.now())
         return {
             "end": iso(first and first.end),
             "avg": first and first.avg,

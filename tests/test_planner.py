@@ -335,7 +335,8 @@ def test_update_history_marks_when_a_new_epoch_is_first_seen():
     assert seen_ts == published.timestamp() and set(days) == {"2026-03-15", "2026-03-16", "2026-03-17"}
     _days, _seen, later_ts = planner.update_history(attrs, published + timedelta(minutes=15), days, seen, None)
     assert later_ts == published.timestamp()
-    assert planner.update_history(None, published, days, seen, None) == (days, seen, None)
+    assert planner.update_history(None, published, days, seen, None) == (days, seen, seen_ts)  # from the cache
+    assert planner.update_history(None, published, {}, seen, None) == ({}, seen, None)
 
 
 def test_history_view_names_cached_days():
@@ -366,7 +367,13 @@ def test_new_epoch_keeps_the_rest_of_a_split_charge():
     seen = BASE + 14 * 3600
     prices = attrs_for(BASE, today, (BASE + 86400, day(1, 2, low=0.02)))
     after = run_plan(prices, now=datetime.fromtimestamp(seen, UTC), history=history, epoch_seen=seen)
-    assert _spans(after.windows) == [(25 * 3600, 27 * 3600), *_spans(before.windows)]
+    assert _spans(after.windows) == [*_spans(before.windows), (25 * 3600, 27 * 3600)]
+
+    def shown(hour):
+        return (after.next_window(datetime.fromtimestamp(BASE + hour * 3600, UTC)).start.timestamp() - BASE) / 3600
+
+    assert [shown(hour) for hour in (14, 14.5, 16.9, 17, 26, 40)] == [13.5, 16, 16, 25, 25, 25]
+    assert run_plan(None).next_window(NOW) is None
     early = run_plan(prices, now=datetime.fromtimestamp(seen, UTC), history=history, epoch_seen=seen - 3600)
     assert _spans(early.windows) == [(25 * 3600, 27 * 3600)]  # neither part had started
 
@@ -613,6 +620,32 @@ def test_daily_trip_takes_the_one_hour_that_fits_under_the_ceiling():
     for item in attrs["raw_tomorrow"][:4] + attrs["raw_tomorrow"][8:12]:
         item["value"] = 0.6
     assert _spans(run_plan(attrs).trip_windows) == [(100 * SLOT, 104 * SLOT)]
+
+
+def test_daily_trip_range_shorter_than_the_minimum_is_charged_whole():
+    attrs = _trip_prices(night=(116, 0.15))  # 05:00-07:00
+    assert _spans(run_plan(attrs, daily_trip_charge_after_h=6).trip_windows) == [(120 * SLOT, 124 * SLOT)]
+    seen = BASE + 86400 + 6.5 * 3600
+    late = run_plan(attrs, now=datetime.fromtimestamp(BASE + 23 * 3600, UTC), epoch_seen=seen)
+    assert _spans(late.trip_windows) == [(122 * SLOT, 124 * SLOT)]
+    covered = _trip_prices(night=(116, 0.05))
+    assert run_plan(covered, daily_trip_charge_after_h=6).trip_windows == []
+
+
+@pytest.mark.parametrize("lost", [None, {}, {"raw_today": [], "raw_tomorrow": [], "tomorrow_valid": False}])
+def test_losing_the_price_sensor_changes_no_plan(lost):
+    attrs = _trip_prices(afternoon=(56, 0.05), night=(108, 0.15))
+    first = NOW - timedelta(days=1)
+    days, seen, _ts = planner.update_history(attrs_for(BASE - 86400, [0.25] * 96), first, {}, {}, None)
+    arrived = datetime.fromtimestamp(BASE + 14.25 * 3600, UTC)
+    days, seen, seen_ts = planner.update_history(attrs, arrived, days, seen, None)
+    before = run_plan(attrs, now=arrived, history=days, epoch_seen=seen_ts)
+    assert before.windows and before.trip_windows
+    for hour in (20, 23.75, 24.5, 30):
+        now = datetime.fromtimestamp(BASE + hour * 3600, UTC)
+        days, seen, seen_ts = planner.update_history(lost, now, days, seen, None)
+        after = run_plan(lost, now=now, history=days, epoch_seen=seen_ts)
+        assert (after.windows, after.trip_windows, after.epoch_seen) == (before.windows, before.trip_windows, before.epoch_seen)
 
 
 def test_daily_trip_slice_longer_than_the_range_takes_the_range():

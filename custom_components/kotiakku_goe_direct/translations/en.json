@@ -36,8 +36,8 @@
           "car_2_soc_steps": "Car 2 SoC steps"
         },
         "data_description": {
-          "car_1_soc_steps": "From each SoC up to the next step, grid charging may cost at most the max price. A price such as -1 leaves only solar surplus.",
-          "car_2_soc_steps": "From each SoC up to the next step, grid charging may cost at most the max price. A price such as -1 leaves only solar surplus."
+          "car_1_soc_steps": "From each SoC up to the next step, grid charging may cost at most the max price on average. A price such as -1 leaves only solar surplus.",
+          "car_2_soc_steps": "From each SoC up to the next step, grid charging may cost at most the max price on average. A price such as -1 leaves only solar surplus."
         }
       }
     },
@@ -91,8 +91,8 @@
           "car_2_soc_steps": "Car 2 SoC steps"
         },
         "data_description": {
-          "car_1_soc_steps": "From each SoC up to the next step, grid charging may cost at most the max price. A price such as -1 leaves only solar surplus.",
-          "car_2_soc_steps": "From each SoC up to the next step, grid charging may cost at most the max price. A price such as -1 leaves only solar surplus."
+          "car_1_soc_steps": "From each SoC up to the next step, grid charging may cost at most the max price on average. A price such as -1 leaves only solar surplus.",
+          "car_2_soc_steps": "From each SoC up to the next step, grid charging may cost at most the max price on average. A price such as -1 leaves only solar surplus."
         }
       }
     },
@@ -114,7 +114,7 @@
         },
         "max_price": {
           "name": "Max price",
-          "description": "Highest spot price to charge from the grid at."
+          "description": "Highest spot price to charge from the grid at. Planned windows compare it with the average price of each stretch as long as the charge min slice."
         },
         "wait_for_window": {
           "name": "Wait for window",

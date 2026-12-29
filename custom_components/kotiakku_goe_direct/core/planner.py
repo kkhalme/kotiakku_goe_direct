@@ -1,8 +1,8 @@
 """Cheap charge-window planner and solar gating. Pure; no Home Assistant.
 
-The plan is a function of prices, forecasts, the off-sun mask and knobs,
-never of the wall clock (only via local day boundaries). A cheapest window
-that already ended stays the plan, so 15-minute ticks cannot slide it.
+The plan is a function of prices, when they arrived, forecasts, the off-sun mask
+and knobs, never of the wall clock (only via local day boundaries). A cheapest
+window that already ended stays the plan, so 15-minute ticks cannot slide it.
 """
 
 from __future__ import annotations
@@ -213,6 +213,23 @@ def _cached_day(cached: list[CachedDay], start: float) -> CachedDay | None:
     return next((day for day in cached if _same_ts(day.start, start)), None)
 
 
+def known_prices(attrs: Mapping | None, now: datetime, days: dict | None) -> tuple[list[Slot], bool]:
+    """Today's and tomorrow's slots and whether tomorrow is published.
+
+    Days the price sensor no longer has come from the cache, so losing it changes no plan.
+    """
+    live, published = price_slots(attrs, now), tomorrow_prices_ok(attrs)
+    cached = _cached_days(days)
+    if not _on_day(live, *_day_bounds(now, 0)):
+        today = _cached_day(cached, day_start(now).timestamp())
+        live = sorted(live + (today.slots if today else []))
+    tomorrow = None if published else _cached_day(cached, day_start(now, 1).timestamp())
+    if tomorrow is not None:
+        live = [slot for slot in live if slot[0] < tomorrow.start - TS_EPS_S] + tomorrow.slots
+        published = True
+    return live, published
+
+
 def epoch_curve(live: list[Slot], now: datetime, days: dict | None, tomorrow_valid: bool) -> tuple[list[Slot], int]:
     """Live prices plus cached earlier days. Offset 0 is today+tomorrow; -1 is yesterday+today."""
     cached = _cached_days(days)
@@ -271,11 +288,10 @@ def update_history(
     periods=None,
 ) -> tuple[dict, dict, float | None]:
     """Stored price days and epoch first-seen times after this cycle, plus when the current epoch was first seen."""
-    if attrs is None:
-        return dict(days or {}), dict(seen or {}), None
-    valid = tomorrow_prices_ok(attrs)
-    live = price_slots(attrs, now)
-    days = remember_day(days, now, live, today_kwh, periods, valid)
+    days = remember_day(days, now, price_slots(attrs, now), today_kwh, periods, tomorrow_prices_ok(attrs))
+    live, valid = known_prices(attrs, now, days)
+    if attrs is None and not live:
+        return days, dict(seen or {}), None
     slots, offset = epoch_curve(live, now, days, valid)
     seen, seen_ts = note_epoch(seen, epoch_day(slots, now, offset, valid), now)
     return days, seen, seen_ts
@@ -702,12 +718,12 @@ def _covered_s(windows, lo: float, hi: float) -> float:
 def trip_windows(slots, now, windows, knobs: WindowKnobs, tomorrow_valid: bool, seen: float | None = None) -> list[Slot]:
     """Extra (start_ts, end_ts, avg) windows in the daily-trip range.
 
-    Needed only when ``windows`` give less than ``min_h`` between the charge-after
-    hour (or ``seen``, when later) and the charge-before deadline.
+    Needed only when ``windows`` give less than ``min_h``, or than the whole range when it is
+    shorter, between the charge-after hour (or ``seen``, when later) and the charge-before deadline.
     """
     start, deadline = _trip_range(now, knobs, tomorrow_valid)
     lo = start if seen is None else max(start, seen)
-    if deadline - lo < knobs.min_s - EPS_S or _covered_s(windows, lo, deadline) + EPS_S >= knobs.min_s:
+    if _covered_s(windows, lo, deadline) + EPS_S >= min(knobs.min_s, deadline - lo):
         return []
     return joined(charge_before(slots, lo, deadline, knobs)[0])
 
@@ -792,8 +808,9 @@ def plan(
 ) -> Plan:
     knobs = WindowKnobs.from_settings(settings)
     limit = float(settings.offsun_kw)
-    published = tomorrow_prices_ok(attrs)
-    slots, offset = epoch_curve(price_slots(attrs, now), now, history, published) if attrs is not None else ([], 0)
+    live, published = known_prices(attrs, now, history)
+    no_source = attrs is None and not live
+    slots, offset = ([], 0) if no_source else epoch_curve(live, now, history, published)
     forecast = solar_periods(now, today_kwh, tomorrow_kwh, lat, lon, history, periods)
 
     def next_published(anchor_offset: int) -> bool:
@@ -808,7 +825,7 @@ def plan(
         return searchable, day_start(now, anchor_offset).replace(hour=12), next_published(anchor_offset)
 
     carried, trips = [], []
-    if attrs is None:
+    if no_source:
         windows, reason = [], "no_source"
     else:
         search, anchor, valid = epoch_at(offset)
@@ -824,11 +841,11 @@ def plan(
             carried = carry_windows(windows, previous, epoch_seen)
             if carried and not windows:
                 reason = "planned"
-            windows += carried
+            windows = sorted(windows + carried)
         trips = trip_windows(search, anchor, windows, knobs, valid, epoch_seen)
-        trips += carry_windows(windows + trips, [previous_trips], epoch_seen)
+        trips = sorted(trips + carry_windows(windows + trips, [previous_trips], epoch_seen))
     priced_out = priced_out_spans(slots, float(settings.surplus_charging_price_ceiling))
-    epoch_ts = None if attrs is None else epoch_day(slots, now, offset, published)
+    epoch_ts = None if no_source else epoch_day(slots, now, offset, published)
     usable_end = usable_solar_end(forecast, now, limit)
     use_tomorrow = published and (usable_end is None or now.timestamp() >= usable_end)
     gating_kwh = tomorrow_kwh if use_tomorrow else today_kwh
@@ -917,16 +934,7 @@ def deadline_charge_windows(
     (charge-after hour, request, arrival of the car or of the prices), so the windows do
     not slide.
     """
-    published = tomorrow_prices_ok(attrs)
-    live = price_slots(attrs, now)
-    cached = _cached_days(history)
-    if not _on_day(live, *_day_bounds(now, 0)):
-        today = _cached_day(cached, day_start(now).timestamp())
-        live = sorted(live + (today.slots if today else []))
-    tomorrow = None if published else _cached_day(cached, day_start(now, 1).timestamp())
-    if tomorrow is not None:  # published earlier, then lost with the price sensor
-        live = [slot for slot in live if slot[0] < tomorrow.start - TS_EPS_S] + tomorrow.slots
-        published = True
+    live, published = known_prices(attrs, now, history)
     slots, _offset = epoch_curve(live, now, history, published)
     min_h, max_h = _hour_limits(settings.deadline_charge_min_h, settings.deadline_charge_max_h)
     ceiling = float(settings.deadline_charge_price_ceiling)

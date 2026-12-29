@@ -233,6 +233,10 @@ class Plan:
     def in_window(self, now: datetime) -> bool:
         return any(w.start <= now < w.end for w in self.windows)
 
+    def next_window(self, now: datetime) -> Window | None:
+        """The running or next window. The last one when all have ended."""
+        return next((w for w in self.windows if w.end > now), self.windows[-1] if self.windows else None)
+
     def priced_out_at(self, now: datetime) -> Window | None:
         return next((w for w in self.surplus_priced_out if w.start <= now < w.end), None)
 

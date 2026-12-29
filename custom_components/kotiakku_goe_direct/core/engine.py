@@ -236,7 +236,8 @@ def _fixed_command(settings: Settings, role_: str) -> Command:
     if role_ == ROLE_FULL:
         return _on(settings, 2, settings.max_a)
     if role_ == ROLE_KEEP:
-        return _on(settings, psm_of(settings.after_charge_complete_keep_phase), settings.after_charge_complete_keep_a)
+        amp = min(settings.after_charge_complete_keep_a, settings.max_a)
+        return _on(settings, psm_of(settings.after_charge_complete_keep_phase), amp)
     return OFF
 
 
