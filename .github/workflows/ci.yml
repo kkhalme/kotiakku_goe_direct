@@ -35,8 +35,8 @@ jobs:
       - uses: hacs/action@main
         with:
           category: integration
-          # Only needed for the default HACS list; this is a custom repository.
-          ignore: brands topics
+          # Only needed for the default HACS list; this is a custom repository, without a license so far.
+          ignore: brands topics license
 
   release:
     name: Release
