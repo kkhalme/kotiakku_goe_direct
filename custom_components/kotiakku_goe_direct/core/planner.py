@@ -490,7 +490,7 @@ class WindowKnobs:
 
     @classmethod
     def from_settings(cls, settings: Settings) -> WindowKnobs:
-        min_h, max_h = _hour_limits(settings.window_min_h, settings.window_max_h)
+        min_h, max_h = _hour_limits(settings.cheap_window_min_h, settings.cheap_window_max_h)
         return cls(
             min_h=min_h,
             max_h=max_h,

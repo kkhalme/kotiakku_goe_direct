@@ -311,12 +311,12 @@ def test_midnight_keeps_the_window_from_cached_yesterday():
     start, today = _day_attrs(evening_day, [0.2] * 88 + cheap)
     _tomorrow_start, tomorrow = _day_attrs(date(2026, 3, 16), cheap + [0.2] * 88)
     evening = datetime(2026, 3, 15, 20, tzinfo=UTC)
-    before = run_plan({"raw_today": today, "raw_tomorrow": tomorrow, "tomorrow_valid": True}, now=evening, window_min_h=4, window_max_h=4, window_flex_pct=0, window_flex_eur=0)
+    before = run_plan({"raw_today": today, "raw_tomorrow": tomorrow, "tomorrow_valid": True}, now=evening, cheap_window_min_h=4, cheap_window_max_h=4, window_flex_pct=0, window_flex_eur=0)
     assert before.windows[0].start == start.replace(hour=22)
     assert before.windows[0].end == datetime(2026, 3, 16, 2, tzinfo=UTC)
     days = planner.remember_day({}, evening, planner.price_slots({"raw_today": today}, evening), None)
     after_midnight = datetime(2026, 3, 16, 0, 30, tzinfo=UTC)
-    after = run_plan({"raw_today": tomorrow}, now=after_midnight, history=days, window_min_h=4, window_max_h=4, window_flex_pct=0, window_flex_eur=0)
+    after = run_plan({"raw_today": tomorrow}, now=after_midnight, history=days, cheap_window_min_h=4, cheap_window_max_h=4, window_flex_pct=0, window_flex_eur=0)
     assert (after.windows[0].start, after.windows[0].end) == (before.windows[0].start, before.windows[0].end)
 
 
@@ -503,7 +503,7 @@ def test_daily_trip_keeps_the_morning_when_tomorrow_prices_are_gone():
 
 
 def test_daily_trip_keeps_a_running_window_across_midnight():
-    knobs = {"window_min_h": 3, "window_max_h": 3, "window_flex_pct": 0, "window_flex_eur": 0}
+    knobs = {"cheap_window_min_h": 3, "cheap_window_max_h": 3, "window_flex_pct": 0, "window_flex_eur": 0}
     today = [0.25] * 96
     today[88:96] = [0.05] * 8
     tomorrow = [0.25] * 96
@@ -524,7 +524,7 @@ def test_daily_trip_keeps_a_running_window_across_midnight():
 
 def test_cet_hour_after_midnight_does_not_drop_the_morning_window():
     """A price tail after midnight is not the next day unless tomorrow_valid is set."""
-    knobs = {"window_min_h": 3, "window_max_h": 3, "window_flex_pct": 0, "window_flex_eur": 0}
+    knobs = {"cheap_window_min_h": 3, "cheap_window_max_h": 3, "window_flex_pct": 0, "window_flex_eur": 0}
     day = datetime(2026, 10, 5, tzinfo=HEL)
     now = day.replace(minute=34)
 
@@ -744,5 +744,5 @@ def test_daily_trip_window_running_at_publication_is_kept():
 
 
 def test_min_hours_clamped_and_swapped():
-    result = run_plan(attrs_for(BASE, [0.04] * 32), window_min_h=5, window_max_h=2)
+    result = run_plan(attrs_for(BASE, [0.04] * 32), cheap_window_min_h=5, cheap_window_max_h=2)
     assert round((result.windows[0].end - result.windows[0].start).total_seconds() / 3600, 2) == 2

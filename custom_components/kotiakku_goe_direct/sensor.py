@@ -24,12 +24,12 @@ async def async_setup_entry(hass, entry, async_add_entities):
 class WindowSensor(HubEntity, SensorEntity):
     """First planned window start (a finished window stays the plan)."""
 
-    KEY = "window"
+    KEY = "cheap_window"
     _attr_device_class = SensorDeviceClass.TIMESTAMP
     _attr_icon = "mdi:ev-station"
 
     def __init__(self, hub):
-        super().__init__(hub, "sensor", self.KEY, "Window")
+        super().__init__(hub, "sensor", self.KEY, "Cheap window")
 
     @property
     def native_value(self):

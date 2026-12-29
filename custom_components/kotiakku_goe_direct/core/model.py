@@ -57,8 +57,8 @@ def psm_of(phase: str) -> int:
 class Settings:
     """Knob values. Field names are the entity keys that edit them."""
 
-    window_min_h: float = 2.0
-    window_max_h: float = 5.0
+    cheap_window_min_h: float = 2.0
+    cheap_window_max_h: float = 5.0
     electricity_price_ceiling: float = 0.2
     window_flex_pct: float = 20.0
     window_flex_eur: float = 0.02

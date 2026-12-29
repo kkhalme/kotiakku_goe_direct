@@ -126,7 +126,7 @@ def test_cloudy_noon_stays_searchable():
     result = planner.plan(
         {"raw_today": day_items(now, prices)},
         now,
-        Settings(window_min_h=0.25, window_max_h=0.5, window_flex_pct=0, window_flex_eur=0),
+        Settings(cheap_window_min_h=0.25, cheap_window_max_h=0.5, window_flex_pct=0, window_flex_eur=0),
         lat=LAT,
         lon=LON,
         today_kwh=40.0,

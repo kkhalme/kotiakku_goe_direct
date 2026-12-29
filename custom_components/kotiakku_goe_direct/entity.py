@@ -12,6 +12,16 @@ from .core.model import Window
 from .hub import Hub, Snapshot
 
 
+RENAMED = {
+    "cheap_window": "window",
+    "cheap_window_active": "window_active",
+    "cheap_window_min_h": "window_min_h",
+    "cheap_window_max_h": "window_max_h",
+    "daily_trip_charge_before_h": "daily_trip_deadline_h",
+}
+"""Old keys of renamed shared entities, by new key. They keep their history, settings and value."""
+
+
 def unique_id(key: str, serial: str | None = None) -> str:
     return f"{DOMAIN}_{key}_{serial}" if serial else f"{DOMAIN}_{key}"
 

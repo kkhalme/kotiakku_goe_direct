@@ -15,12 +15,12 @@ async def async_setup_entry(hass, entry, async_add_entities):
 
 
 class WindowActive(HubEntity, BinarySensorEntity):
-    KEY = "window_active"
+    KEY = "cheap_window_active"
     _attr_device_class = BinarySensorDeviceClass.RUNNING
     _attr_icon = "mdi:ev-station"
 
     def __init__(self, hub):
-        super().__init__(hub, "binary_sensor", self.KEY, "Window active")
+        super().__init__(hub, "binary_sensor", self.KEY, "Cheap window active")
 
     @property
     def is_on(self):
