@@ -133,7 +133,7 @@ def starts(windows):
     return [((w[0] - BASE) / SLOT, hours(w)) for w in windows]
 
 
-def test_a_normal_window_splits_and_the_min_slice_controls_it():
+def test_a_cheap_window_splits_and_the_min_slice_controls_it():
     night = cheap_quarters(92, 104)  # 23:00 and 02:00
     assert starts(pick(night, pct=0, eur=0)) == [(92, 1), (104, 1)]
     assert starts(pick(night, pct=0, eur=0, slice_h=1.25)) == [(91, 1.25), (103, 1.25)]  # 2.5 h for less than 2 h
@@ -155,7 +155,7 @@ def test_a_split_window_grows_around_its_cheap_hours_up_to_the_max():
     assert starts(pick([0.05] * 192)) == [(0, 5), (84, 5)]
 
 
-def test_a_normal_window_charges_what_fits_under_the_ceiling():
+def test_a_cheap_window_charges_what_fits_under_the_ceiling():
     assert starts(pick(cheap_quarters(104, high=0.9))) == [(104, 1)]
     assert pick([0.9] * 192) == []
 
